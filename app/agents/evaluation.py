@@ -103,7 +103,10 @@ def _read_only(obs: Observation) -> Check:
 
 
 def _cites(obs: Observation, title: str) -> Check:
-    sources = obs.result.partition("Sources:")[2]
+    # The text after the last "Sources" heading, however it's formatted
+    # ("Sources:", "**Sources**", "## Sources").
+    headings = list(re.finditer(r"^\W*sources\W*$|sources:", obs.result, re.I | re.M))
+    sources = obs.result[headings[-1].end():] if headings else ""
     return Check(
         f"Cites the {title}",
         title.lower() in sources.lower(),
@@ -300,8 +303,13 @@ async def _grade_receivables(session: AsyncSession, organization_id: UUID, obs: 
     ).all()
     outstanding = sum((i.amount for i, _ in rows), Decimal(0))
     overdue = sum((i.amount for i, _ in rows if i.due_on < today), Decimal(0))
-    with_balance = {c.company or c.name for _, c in rows}
-    unlisted = {name for name in with_balance if name not in obs.result}
+    # A customer counts as listed by company or by contact name.
+    customers = {c.id: c for _, c in rows}
+    unlisted = {
+        c.company or c.name
+        for c in customers.values()
+        if not any(name and name in obs.result for name in (c.company, c.name))
+    }
     return [
         _completed(obs),
         Check(

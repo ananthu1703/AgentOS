@@ -111,6 +111,9 @@ stateDiagram-v2
   the tests, to prove the graders catch violations.
 - **Multi-tenant from day one.** Every request names an organization (`X-Organization-ID`)
   and is checked against the user's membership and role (`member` < `approver` < `admin`).
+- **One interface for every model.** The runtime only talks to `LLMClient`. Claude, Groq,
+  Gemini and the scripted demo are interchangeable implementations, and the evaluation suite
+  scores each one on the same checks.
 - **Scripted demo mode.** `LLM_PROVIDER=scripted` swaps Claude for a scripted model behind
   the same interface. Only the agents' decisions are scripted: SQL, search, approvals and the
   audit log are real. The demo runs with no API key, and the tests use the same idea, so
@@ -144,8 +147,30 @@ of the suggested requests:
 - "Investigate our open support tickets and flag anything breaching the SLA"
 - "Give me a report on receivables by customer"
 
-To use real agents, set `LLM_PROVIDER=claude` and either `ANTHROPIC_API_KEY` or sign in
-with `ant auth login` (model: `AGENT_MODEL`, default `claude-opus-5-5`). Any request works then.
+### Choosing the model
+
+One setting in `.env` switches what runs the agents (restart the backend after changing it):
+
+| `LLM_PROVIDER` | Runs on | Key | Notes |
+|---|---|---|---|
+| `scripted` | Demo scripts (`app/agents/scripted_llm.py`) | none | Only the four demo requests; tools, approvals and audit are real |
+| `claude` | Claude API, model `AGENT_MODEL` | `ANTHROPIC_API_KEY` or `ant auth login` | Full feature set, including exact-quote citations |
+| `groq` | Groq (free tier available), model `GROQ_MODEL` | `GROQ_API_KEY` | OpenAI-compatible; slower on the free tier's tokens-per-minute limit |
+| `gemini` | Google Gemini, model `GEMINI_MODEL` | `GEMINI_API_KEY` | OpenAI-compatible; not yet verified end to end |
+
+With any real model, any request works. Groq and Gemini go through one adapter
+(`app/agents/openai_compat.py`) that translates the Claude-format conversation to the OpenAI
+Chat Completions format and back, so the runtime and agents don't change. They have no
+structured citations: search results are sent as numbered passages and the model lists its
+sources as text.
+
+**Evaluation scores so far** (same 4 cases, 22 checks):
+
+| Model | Cases | Checks | Notes |
+|---|---|---|---|
+| Scripted demo | 4/4 | 22/22 | Baseline: the scripts follow the policies exactly |
+| Groq `openai/gpt-oss-120b` (free tier) | 1/4 | 17/22 | Stopped to look for a contact that isn't in the documents instead of drafting reminders; missed the escalation rules for 2 SLA tickets; left out the overdue total |
+| Claude | – | – | Not run yet |
 
 ## Project structure
 
@@ -159,6 +184,7 @@ with `ant auth login` (model: `AGENT_MODEL`, default `claude-opus-5-5`). Any req
 | `app/agents/runtime.py` | The tool-use loop, delegation, approval pauses and resume |
 | `app/agents/tools/` | Tools: SQL, document search, email, tickets, tasks, MCP |
 | `app/agents/scripted_llm.py` | Scripted demo mode |
+| `app/agents/openai_compat.py` | Adapter for OpenAI-compatible providers (Groq, Gemini) |
 | `app/agents/evaluation.py` | Evaluation test cases and their graders |
 | `alembic/` | Database migrations |
 | `tests/` | pytest suite, run against a real Postgres |
@@ -238,7 +264,8 @@ uv run alembic upgrade head
 
 ## Roadmap
 
-- Connect real Claude (`LLM_PROVIDER=claude`) and compare its evaluation scores with the scripted baseline
+- Connect real Claude (`LLM_PROVIDER=claude`) and add its evaluation score
+- Tune the agent prompts for smaller models (see the Groq results above)
 - Real email delivery from the outbox
 - Semantic (embedding) search alongside full-text search
 - Charts in the analyst's reports

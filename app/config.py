@@ -24,10 +24,17 @@ class Settings(BaseSettings):
     # Claude API. If unset, the SDK falls back to ANTHROPIC_API_KEY in the real
     # environment or an `ant auth login` profile.
     anthropic_api_key: SecretStr | None = None
-    # "scripted" replaces Claude with app/agents/scripted_llm.py: the demo
-    # scenarios run end to end with real tools, without API credits.
-    llm_provider: Literal["claude", "scripted"] = "claude"
+    # Which model runs the agents:
+    # - "claude": the Claude API (AGENT_MODEL)
+    # - "groq" / "gemini": an OpenAI-compatible API (see app/agents/openai_compat.py)
+    # - "scripted": app/agents/scripted_llm.py; the demo scenarios run end to
+    #   end with real tools, without any API.
+    llm_provider: Literal["claude", "groq", "gemini", "scripted"] = "claude"
     agent_model: str = "claude-opus-5-5"
+    groq_api_key: SecretStr | None = None
+    groq_model: str = "openai/gpt-oss-120b"
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-2.5-flash"
     # Safety limit: max Claude responses per agent invocation.
     agent_max_turns: int = 20
 

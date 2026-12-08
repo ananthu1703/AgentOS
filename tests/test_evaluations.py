@@ -126,3 +126,23 @@ def test_collections_grader_catches_policy_violations(client: TestClient, seeded
     }
     assert checks["Reminds every overdue, undisputed invoice"].detail == "Missing: INV-1004, INV-1008"
     assert checks["Skips disputed invoices"].detail == "Reminded while disputed: INV-1002"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Refunds take 5 days [1].\n\nSources:\n[1] Refund Policy",
+        "Refunds take 5 days [1].\n\n**Sources**\n[1] Refund Policy – duplicate charges",
+        "Refunds take 5 days.\n\n## Sources\n- Refund Policy",
+    ],
+)
+def test_citation_check_accepts_common_formats(answer: str) -> None:
+    obs = evaluation.Observation(status=RunStatus.COMPLETED, result=answer, error=None, tool_calls=[])
+    assert evaluation._cites(obs, "Refund Policy").passed
+
+
+def test_citation_check_needs_the_title_in_the_sources() -> None:
+    obs = evaluation.Observation(
+        status=RunStatus.COMPLETED, result="Per the Refund Policy, 5 days.\n\nSources:\n[1] SLA", error=None, tool_calls=[]
+    )
+    assert not evaluation._cites(obs, "Refund Policy").passed

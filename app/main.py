@@ -6,6 +6,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 
 from app.agents.llm import AnthropicLLM, LLMClient
+from app.agents.openai_compat import OpenAICompatibleLLM
 from app.agents.scripted_llm import ScriptedLLM
 from app.api import (
     approvals,
@@ -38,10 +39,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.session_factory = create_session_factory(engine)
     llm: LLMClient
     if settings.llm_provider == "scripted":
-        logger.warning("LLM_PROVIDER=scripted: agents follow demo scripts, Claude is not called")
+        logger.warning("LLM_PROVIDER=scripted: agents follow demo scripts, no model is called")
         llm = ScriptedLLM()
-    else:
+    elif settings.llm_provider == "claude":
         llm = AnthropicLLM(settings)
+    else:
+        llm = OpenAICompatibleLLM(settings, settings.llm_provider)
+        logger.info("LLM_PROVIDER=%s", settings.llm_provider)
     app.state.llm = llm  # tests replace this with a fake
     yield
     await engine.dispose()
