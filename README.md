@@ -1,5 +1,7 @@
 # AgentOS API
 
+[![Tests](https://github.com/ananthu1703/AgentOS/actions/workflows/tests.yml/badge.svg)](https://github.com/ananthu1703/AgentOS/actions/workflows/tests.yml)
+
 FastAPI backend for AgentOS – Enterprise AI Workforce.
 
 ## Setup
