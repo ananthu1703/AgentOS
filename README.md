@@ -1,19 +1,142 @@
-# AgentOS API
+# AgentOS – Enterprise AI Workforce
 
 [![Tests](https://github.com/ananthu1703/AgentOS/actions/workflows/tests.yml/badge.svg)](https://github.com/ananthu1703/AgentOS/actions/workflows/tests.yml)
 
-FastAPI backend for AgentOS – Enterprise AI Workforce. The Next.js frontend is in
-[`frontend/`](frontend/README.md): run the backend, then `cd frontend && npm install && npm run dev`.
+A team of AI agents that does real back-office work (collections, support triage, reporting)
+on a company's own data, **with a human approving every action that touches the outside world**.
 
-## Setup
+You describe the work in plain English. An orchestrator agent plans it and delegates to
+specialists: one queries the database, one reads company policies, one drafts emails and
+updates tickets. Anything with side effects waits for an approver, and every step is audited.
+
+![A run paused for approval: three reminder emails drafted by the Workflow agent](docs/screenshots/approvals.png)
+
+**Stack:** FastAPI · Pydantic · SQLModel / SQLAlchemy (async) · PostgreSQL · Alembic ·
+Claude (Anthropic SDK) · Next.js 16 · React 19 · Tailwind · pytest · GitHub Actions
+
+## What it does
+
+Ask: *"Follow up on overdue invoices according to our collections policy"*
+
+1. **Orchestrator** plans the work and delegates each part to a specialist.
+2. **Data Analyst** writes and runs SQL to find the overdue invoices, including which ones
+   the customer is disputing.
+3. **Research** searches the company documents and quotes the collections policy, with citations.
+4. **Workflow** drafts one reminder per invoice with the tone the policy requires
+   (friendly, second reminder, final notice) and skips the disputed invoice.
+5. The run **pauses**. An approver reviews each email exactly as it will be sent, then
+   approves or rejects it, optionally with a comment for the agent.
+6. The run **resumes** and reports what was done, citing the policy.
+
+| Result, with citations | How the agents worked |
+|---|---|
+| ![Final result with policy citations](docs/screenshots/result.png) | ![Timeline of delegations, SQL and tool calls](docs/screenshots/timeline.png) |
+
+Everything lands in the **audit log**: who asked, what each agent did, who approved it.
+
+![Audit log](docs/screenshots/audit-log.png)
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Next.js app<br/>console · approvals · audit"] -->|"/api/* (proxied)"| API["FastAPI<br/>routes → services"]
+    API -->|"starts / resumes runs<br/>(background task)"| RT["Agent runtime"]
+    RT <-->|"tool use"| LLM["Claude<br/>(or scripted demo LLM)"]
+    RT --> ORC["Orchestrator"]
+    ORC -->|delegate| DA["Data Analyst<br/>run_sql"]
+    ORC -->|delegate| RS["Research<br/>search_documents"]
+    ORC -->|delegate| WF["Workflow<br/>send_email · update_ticket · MCP tools"]
+    DA -->|"read-only role +<br/>row-level security"| DB[("PostgreSQL")]
+    RS -->|"full-text search"| DB
+    WF -->|"after approval"| DB
+    API --> DB
+```
+
+A run's lifecycle. Every step is saved to the database, so a run can stop and continue at any point:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> queued
+    queued --> running
+    running --> awaiting_approval: agent wants a side effect
+    awaiting_approval --> running: approver approves / rejects
+    running --> completed
+    running --> failed
+```
+
+## Design decisions
+
+- **Humans approve side effects; agents can't skip that.** Tools that change something
+  (sending an email, updating a ticket, MCP tools) are marked as needing approval in code.
+  The runtime turns those calls into pending approvals instead of running them. Only users
+  with the `approver` or `admin` role can decide. Reading data never needs approval.
+- **Runs pause and resume from the database.** Each agent conversation and each tool call
+  is a row, committed before the next step. Resuming means re-entering the same loop:
+  finished tool calls reuse their stored result and are never run twice. Delegation is just
+  another tool call, so an approval deep inside a specialist pauses the whole run and resumes
+  it in the same place (`app/agents/runtime.py`).
+- **The database enforces SQL safety, not the prompt.** The model writes the SQL, so it runs
+  as a Postgres role that can only `SELECT` from business tables. Row-level security limits
+  it to the current organization, inside a read-only transaction with a timeout and a single
+  statement per call (`app/agents/tools/analytics.py`).
+- **Answers are grounded and cited.** Research uses Postgres full-text search (no separate
+  vector database) and passes the passages back as search results, so the answer cites the
+  exact sentences it used.
+- **Multi-tenant from day one.** Every request names an organization (`X-Organization-ID`)
+  and is checked against the user's membership and role (`member` < `approver` < `admin`).
+- **Scripted demo mode.** `LLM_PROVIDER=scripted` swaps Claude for a scripted model behind
+  the same interface. Only the agents' decisions are scripted: SQL, search, approvals and the
+  audit log are real. The demo runs with no API key, and the tests use the same idea, so
+  they never call the real API.
+- **Kept simple on purpose.** No agent framework, task queue or vector database: FastAPI
+  background tasks, a plain tool-use loop and Postgres are enough at this scale. The
+  frontend talks only to Next.js, which forwards `/api/*` to FastAPI, so the backend needs
+  no CORS setup. Live progress uses polling (SWR), not websockets.
+
+## Quick start
+
+Requirements: Python 3.12 with [uv](https://docs.astral.sh/uv/), Docker, Node 24.
 
 ```bash
-uv sync                          # install dependencies
-cp .env.example .env             # then set JWT_SECRET_KEY
-docker compose up -d             # start Postgres (with pgvector)
-uv run alembic upgrade head      # create/upgrade the schema
-uv run fastapi dev               # http://localhost:8000/docs
+# Backend: http://localhost:8000/docs
+uv sync
+cp .env.example .env             # set JWT_SECRET_KEY, SECRETS_ENCRYPTION_KEY, and LLM_PROVIDER=scripted
+docker compose up -d             # Postgres (with pgvector)
+uv run alembic upgrade head
+uv run fastapi dev
+
+# Frontend: http://localhost:3000 (in a second terminal)
+cd frontend && nvm use && npm install && npm run dev
 ```
+
+Then open the app, choose **Create an organization**, click **Load demo data**, and run one
+of the suggested requests:
+
+- "Follow up on overdue invoices according to our collections policy"
+- "What does our refund policy say about duplicate charges?"
+- "Investigate our open support tickets and flag anything breaching the SLA"
+- "Give me a report on receivables by customer"
+
+To use real agents, set `LLM_PROVIDER=claude` and either `ANTHROPIC_API_KEY` or sign in
+with `ant auth login` (model: `AGENT_MODEL`, default `claude-opus-5-5`). Any request works then.
+
+## Project structure
+
+| Path | What it holds |
+|---|---|
+| `app/api/` | HTTP routes: thin, validate input and call services |
+| `app/schemas/` | Pydantic request and response models |
+| `app/services/` | Business logic: auth, organizations, runs, documents, audit, MCP |
+| `app/models/` | SQLModel tables |
+| `app/agents/definitions.py` | The four agents: prompts and which tools each may use |
+| `app/agents/runtime.py` | The tool-use loop, delegation, approval pauses and resume |
+| `app/agents/tools/` | Tools: SQL, document search, email, tickets, tasks, MCP |
+| `app/agents/scripted_llm.py` | Scripted demo mode |
+| `alembic/` | Database migrations |
+| `tests/` | pytest suite, run against a real Postgres |
+| `frontend/` | Next.js app ([its README](frontend/README.md) explains each file) |
 
 ## Tests
 
@@ -23,8 +146,49 @@ uv run pytest
 ```
 
 Tests use a separate `agentos_test` database, rebuilt from the migrations on every run.
+CI runs them on every push, and lints and builds the frontend.
 
-## Database changes
+## API reference
+
+Interactive docs: http://localhost:8000/docs.
+
+### Authentication
+
+1. `POST /api/v1/auth/register` creates a user and their organization (they become admin).
+2. `POST /api/v1/auth/token` logs in (form fields `username` = email, `password`).
+3. Send `Authorization: Bearer <token>` on every request, plus `X-Organization-ID: <org id>`
+   on organization endpoints. `GET /api/v1/users/me` lists your organizations.
+
+### Runs and approvals
+
+1. `POST /api/v1/runs` `{"request": "..."}` returns `202` at once; the agents run in the background.
+2. `GET /api/v1/runs/{id}` returns the status, result, every agent and tool call, tokens and cost.
+3. When the status is `awaiting_approval`, `GET /api/v1/approvals` lists what the agents want
+   to do. An `approver` or `admin` calls `POST /api/v1/approvals/{id}/approve` (or `/reject`,
+   optionally with `{"comment": "..."}`), and the run continues.
+
+### Agents and tools
+
+| Agent | Does | Tools |
+|---|---|---|
+| `orchestrator` | Plans the work and delegates it | `delegate_to_agent` |
+| `research` | Answers from company documents, with citations | `search_documents` |
+| `data_analyst` | Queries customers, invoices and support tickets | `run_sql` (read-only, sandboxed by the database) |
+| `workflow` | Sends emails, updates tickets, manages tasks, uses MCP tools | `send_email`\*, `update_support_ticket`\*, `create_task`\*, `list_tasks`, `mcp__<server>__<tool>`\* |
+
+\* needs human approval (MCP: per server, on by default).
+
+### Demo data, documents and MCP
+
+- `POST /api/v1/demo/seed` (admin) loads sample customers, invoices, tickets and three policy
+  documents. Sent emails appear in `GET /api/v1/outbox` as `pending_delivery`, because no
+  email provider is connected.
+- `POST /api/v1/documents` (multipart `file`, optional `title`) accepts .txt, .md or .pdf up to 10 MB.
+- `POST /api/v1/mcp-servers` (admin) `{"name": "crm", "url": "https://…/mcp", "headers": {...}}`
+  connects an MCP server. Its tools become available to the Workflow agent. Headers are
+  encrypted with `SECRETS_ENCRYPTION_KEY`, and `GET /api/v1/mcp-servers/{id}/tools` tests the connection.
+
+### Database changes
 
 ```bash
 # 1. edit models in app/models/
@@ -33,66 +197,9 @@ uv run alembic revision --autogenerate -m "describe the change"
 uv run alembic upgrade head
 ```
 
-## Using the API
+## Roadmap
 
-1. `POST /api/v1/auth/register` – creates a user and their organization (they become admin).
-2. `POST /api/v1/auth/token` – log in (form fields `username` = email, `password`).
-3. Send `Authorization: Bearer <token>` on every request, plus
-   `X-Organization-ID: <org id>` on organization-scoped endpoints
-   (tasks, members, audit events). `GET /api/v1/users/me` lists your organizations.
-
-Roles: `member` < `approver` < `admin`.
-
-## Agents
-
-Agents call Claude: set `ANTHROPIC_API_KEY` in `.env`, or sign in with `ant auth login`
-(model: `AGENT_MODEL`, default `claude-opus-5-5`). No credits? Use scripted demo mode (below).
-
-1. `POST /api/v1/runs` `{"request": "..."}` – returns `202` at once; agents run in the background.
-2. `GET /api/v1/runs/{id}` – status, final result, every agent and tool call, tokens and cost.
-3. If the status is `awaiting_approval`: `GET /api/v1/approvals` lists what the agent wants
-   to do; an `approver` or `admin` calls `POST /api/v1/approvals/{id}/approve` (or `/reject`,
-   optionally with `{"comment": "..."}`), and the run continues.
-
-Agents are defined in `app/agents/definitions.py`; their tools in `app/agents/tools/`.
-Tests use a scripted fake (`tests/fake_llm.py`), so they never call the real API.
-
-### Specialist agents
-
-| Agent | Does | Tools |
-|---|---|---|
-| `research` | Answers from company documents, with citations | `search_documents` (Postgres full-text search) |
-| `data_analyst` | Queries customers, invoices, support tickets | `run_sql` (read-only, sandboxed by the database) |
-| `workflow` | Sends emails, updates tickets, manages tasks, uses MCP tools | `send_email`*, `update_support_ticket`*, `create_task`*, `list_tasks`, `mcp__<server>__<tool>`* |
-
-\* needs human approval (MCP: per server, on by default).
-
-### Try the demo
-
-1. `POST /api/v1/demo/seed` (admin) – sample customers, invoices, tickets and three policy documents.
-2. `POST /api/v1/runs` with e.g. `"Follow up on overdue invoices according to our collections policy"`.
-3. Approve the drafted emails at `/api/v1/approvals`; sent emails appear in `GET /api/v1/outbox`
-   (no email provider is connected yet, so they wait there as `pending_delivery`).
-
-### Scripted demo mode (no Claude API needed)
-
-Set `LLM_PROVIDER=scripted` in `.env`. Claude is then replaced by
-`app/agents/scripted_llm.py`, which plays each agent from a script for these requests:
-
-- "Follow up on overdue invoices according to our collections policy"
-- "What does our refund policy say about duplicate charges?"
-- "Investigate our open support tickets and flag anything breaching the SLA"
-- "Give me a report on receivables by customer"
-
-Only the agents' decisions are scripted. The tools are real: SQL runs in the sandbox, the
-documents are searched and cited, and emails and ticket updates wait for approval and are
-audited. Other requests get a reply explaining the mode. Set `LLM_PROVIDER=claude` for real agents.
-
-### Documents
-
-`POST /api/v1/documents` (multipart `file`, optional `title`): .txt, .md or .pdf up to 10 MB.
-
-### MCP servers
-
-`POST /api/v1/mcp-servers` (admin) `{"name": "crm", "url": "https://…/mcp", "headers": {"Authorization": "Bearer …"}}`.
-Headers are encrypted with `SECRETS_ENCRYPTION_KEY`. `GET /api/v1/mcp-servers/{id}/tools` tests the connection.
+- Monitoring: cost, latency and failure dashboards per run and per agent
+- Evaluations: automated checks of agent answers on a fixed set of requests
+- Real email delivery from the outbox
+- Hosted demo
