@@ -47,7 +47,10 @@ async def list_runs(
     limit: int = 50,
     offset: int = 0,
 ) -> Sequence[AgentRun]:
-    query = select(AgentRun).where(AgentRun.organization_id == organization_id)
+    query = select(AgentRun).where(
+        AgentRun.organization_id == organization_id,
+        col(AgentRun.evaluation_id).is_(None),  # evaluation runs are listed with their evaluation
+    )
     if status is not None:
         query = query.where(AgentRun.status == status)
     query = query.order_by(col(AgentRun.created_at).desc()).limit(limit).offset(offset)

@@ -23,4 +23,9 @@ The backend must be running (`uv run fastapi dev` in the repo root). Requests to
 | `src/app/login` | Sign in, or create an organization |
 | `src/app/(app)/page.tsx` | Agent console: start a run, recent runs, load demo data |
 | `src/app/(app)/runs/[id]` | A run, live: result, pending approvals, timeline of agents and tools |
-| `src/app/(app)/approvals`, `data`, `audit` | Approvals inbox, business data, audit log |
+| `src/app/(app)/approvals`, `audit` | Approvals inbox, audit log |
+| `src/app/(app)/data` | Business data: invoices, tickets, outbox; upload and delete documents |
+| `src/app/(app)/monitoring` | Runs, cost, tokens, latency, approvals, per agent and tool; runs-per-day chart |
+| `src/app/(app)/evaluations` | Run the evaluation suite and see each check |
+| `src/app/(app)/team` | Members and roles |
+| `src/app/(app)/integrations` | Connect, test and remove MCP servers |

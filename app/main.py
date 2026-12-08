@@ -14,9 +14,11 @@ from app.api import (
     business,
     demo,
     documents,
+    evaluations,
     health,
     mcp_servers,
     members,
+    monitoring,
     runs,
     tasks,
     users,
@@ -69,5 +71,7 @@ app.include_router(approvals.router)
 app.include_router(documents.router)
 app.include_router(business.router)
 app.include_router(mcp_servers.router)
+app.include_router(evaluations.router)
+app.include_router(monitoring.router)
 app.include_router(audit.router)
 app.include_router(demo.router)

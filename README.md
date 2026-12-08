@@ -36,6 +36,26 @@ Everything lands in the **audit log**: who asked, what each agent did, who appro
 
 ![Audit log](docs/screenshots/audit-log.png)
 
+## Monitoring and evaluation
+
+**Monitoring** shows how the agents are doing: runs and success rate, tokens and cost, model
+latency (average and p95), how long approvals take, and a breakdown per agent and per tool.
+
+![Monitoring dashboard](docs/screenshots/monitoring.png)
+
+**Evaluations** measure accuracy. A fixed set of test requests runs through the real agents,
+and each run is graded by checks such as *"skips disputed invoices"*, *"follows the policy's
+reminder stages"*, *"never threatens legal action"* or *"the total outstanding is correct"*.
+Expected answers are computed from the database at grading time, not hard-coded. Every action
+the agents propose is rejected automatically, so an evaluation never sends anything.
+
+![Evaluation results](docs/screenshots/evaluations.png)
+
+Also included: document upload, a team page for roles, and **integrations** that connect
+external tools through MCP servers (tested here against a small local CRM server).
+
+![MCP integration with a connected server and its tools](docs/screenshots/integrations.png)
+
 ## Architecture
 
 ```mermaid
@@ -84,6 +104,11 @@ stateDiagram-v2
 - **Answers are grounded and cited.** Research uses Postgres full-text search (no separate
   vector database) and passes the passages back as search results, so the answer cites the
   exact sentences it used.
+- **Evaluations grade behavior, not wording.** Checks compare what the agents did and proposed
+  with the truth computed from the data (which invoices are overdue and undisputed, which tickets
+  breach the SLA), so the same suite works for the scripted demo and for real Claude, and keeps
+  working as the data changes (`app/agents/evaluation.py`). A deliberately bad run is part of
+  the tests, to prove the graders catch violations.
 - **Multi-tenant from day one.** Every request names an organization (`X-Organization-ID`)
   and is checked against the user's membership and role (`member` < `approver` < `admin`).
 - **Scripted demo mode.** `LLM_PROVIDER=scripted` swaps Claude for a scripted model behind
@@ -134,6 +159,7 @@ with `ant auth login` (model: `AGENT_MODEL`, default `claude-opus-5-5`). Any req
 | `app/agents/runtime.py` | The tool-use loop, delegation, approval pauses and resume |
 | `app/agents/tools/` | Tools: SQL, document search, email, tickets, tasks, MCP |
 | `app/agents/scripted_llm.py` | Scripted demo mode |
+| `app/agents/evaluation.py` | Evaluation test cases and their graders |
 | `alembic/` | Database migrations |
 | `tests/` | pytest suite, run against a real Postgres |
 | `frontend/` | Next.js app ([its README](frontend/README.md) explains each file) |
@@ -178,6 +204,19 @@ Interactive docs: http://localhost:8000/docs.
 
 \* needs human approval (MCP: per server, on by default).
 
+### Monitoring and evaluations
+
+- `GET /api/v1/monitoring?days=14` returns runs, model usage and cost, latency, per-agent and
+  per-tool stats, approvals and a daily series. Evaluation runs are excluded.
+- `POST /api/v1/evaluations` (admin) runs the test suite in the background and returns `202`.
+  `GET /api/v1/evaluations/{id}` returns each case's checks, tokens and cost. Requires the demo data.
+
+### Members
+
+`GET /api/v1/members` lists the team. An admin adds a registered user with
+`POST /api/v1/members` `{"email": "...", "role": "approver"}` and changes roles with
+`PATCH /api/v1/members/{user_id}`. An organization always keeps at least one admin.
+
 ### Demo data, documents and MCP
 
 - `POST /api/v1/demo/seed` (admin) loads sample customers, invoices, tickets and three policy
@@ -199,7 +238,9 @@ uv run alembic upgrade head
 
 ## Roadmap
 
-- Monitoring: cost, latency and failure dashboards per run and per agent
-- Evaluations: automated checks of agent answers on a fixed set of requests
+- Connect real Claude (`LLM_PROVIDER=claude`) and compare its evaluation scores with the scripted baseline
 - Real email delivery from the outbox
+- Semantic (embedding) search alongside full-text search
+- Charts in the analyst's reports
+- An allowlist for MCP server addresses before hosting it publicly
 - Hosted demo

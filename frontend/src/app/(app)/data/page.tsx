@@ -2,9 +2,9 @@
 
 import { useState } from "react";
 
-import { Badge, Card, Empty, PageHeader, cx, formatMoney, formatTime } from "@/components/ui";
+import { Badge, Button, Card, Empty, ErrorNote, PageHeader, cx, formatMoney, formatTime } from "@/components/ui";
 import type { Customer, DocumentInfo, Invoice, OutboxEmail, Ticket } from "@/lib/api";
-import { useApi } from "@/lib/session";
+import { useApi, useSession } from "@/lib/session";
 
 const TABS = ["Invoices", "Support tickets", "Outbox", "Documents"] as const;
 type Tab = (typeof TABS)[number];
@@ -126,16 +126,83 @@ function Outbox() {
 }
 
 function Documents() {
-  const { data } = useApi<DocumentInfo[]>("/documents");
-  if (data?.length === 0) return <Empty>No documents.</Empty>;
+  const { request, organization } = useSession();
+  const { data, mutate } = useApi<DocumentInfo[]>("/documents");
+  const [file, setFile] = useState<File | null>(null);
+  const [title, setTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const isAdmin = organization?.role === "admin";
+
+  async function upload(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!file) return;
+    const formElement = event.currentTarget; // React clears currentTarget after an await
+    const form = new FormData();
+    form.append("file", file);
+    if (title.trim()) form.append("title", title.trim());
+    setBusy(true);
+    setError(null);
+    try {
+      await request("/documents", { method: "POST", body: form });
+      setFile(null);
+      setTitle("");
+      formElement.reset();
+      await mutate();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(document: DocumentInfo) {
+    if (!confirm(`Delete "${document.title}"? Agents will no longer find it.`)) return;
+    try {
+      await request(`/documents/${document.id}`, { method: "DELETE" });
+      await mutate();
+    } catch (e) {
+      setError(e);
+    }
+  }
+
   return (
-    <ul className="divide-y divide-slate-100">
-      {data?.map((d) => (
-        <li key={d.id} className="flex items-center justify-between px-4 py-3 text-sm">
-          <span><span className="font-medium">{d.title}</span> <span className="text-slate-400">{d.filename}</span></span>
-          <span className="text-xs text-slate-500">{d.chunk_count} passages · {formatTime(d.created_at)}</span>
-        </li>
-      ))}
-    </ul>
+    <div>
+      <form onSubmit={upload} className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-4">
+        <input
+          type="file"
+          accept=".txt,.md,.pdf"
+          required
+          onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+          className="text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-sm file:font-medium file:text-slate-700 hover:file:bg-slate-200"
+        />
+        <input
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="Title (optional)"
+          maxLength={300}
+          className="min-w-48 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+        />
+        <Button type="submit" disabled={!file || busy}>{busy ? "Uploading…" : "Upload"}</Button>
+        <p className="w-full text-xs text-slate-500">
+          .txt, .md or .pdf, up to 10 MB. The Research agent can search it as soon as it is uploaded.
+        </p>
+        {error ? <div className="w-full"><ErrorNote error={error} /></div> : null}
+      </form>
+      {data?.length === 0 && <Empty>No documents yet.</Empty>}
+      <ul className="divide-y divide-slate-100">
+        {data?.map((d) => (
+          <li key={d.id} className="flex items-center justify-between gap-4 px-4 py-3 text-sm">
+            <span><span className="font-medium">{d.title}</span> <span className="text-slate-400">{d.filename}</span></span>
+            <span className="flex items-center gap-4 text-xs text-slate-500">
+              {d.chunk_count} {d.chunk_count === 1 ? "passage" : "passages"} · {formatTime(d.created_at)}
+              {isAdmin && (
+                <button onClick={() => remove(d)} className="text-red-600 hover:text-red-800">Delete</button>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

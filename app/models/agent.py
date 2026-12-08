@@ -42,6 +42,10 @@ class AgentRun(SQLModel, table=True):
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     organization_id: UUID = Field(foreign_key="organizations.id", ondelete="CASCADE", index=True)
     created_by_id: UUID = Field(foreign_key="users.id")
+    # Set when the run is a test case of an evaluation (kept out of normal lists).
+    evaluation_id: UUID | None = Field(
+        default=None, foreign_key="evaluation_runs.id", ondelete="CASCADE", index=True
+    )
     request: str = Field(sa_type=Text)  # type: ignore[call-overload]
     status: RunStatus = Field(default=RunStatus.QUEUED, sa_type=String(30))  # type: ignore[call-overload]
     result: str | None = Field(default=None, sa_type=Text)  # type: ignore[call-overload]

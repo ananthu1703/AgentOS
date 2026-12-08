@@ -18,6 +18,7 @@ const STATUS_STYLES: Record<string, string> = {
   approved: "bg-emerald-100 text-emerald-700",
   paid: "bg-emerald-100 text-emerald-700",
   resolved: "bg-emerald-100 text-emerald-700",
+  passed: "bg-emerald-100 text-emerald-700",
   failed: "bg-red-100 text-red-700",
   rejected: "bg-red-100 text-red-700",
   unpaid: "bg-orange-100 text-orange-800",
@@ -89,7 +90,7 @@ export function Button({
   return (
     <button
       className={cx(
-        "inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50",
+        "inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 whitespace-nowrap text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50",
         variant === "primary" && "bg-indigo-600 text-white hover:bg-indigo-500",
         variant === "secondary" && "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50",
         variant === "danger" && "border border-red-200 bg-white text-red-700 hover:bg-red-50",
@@ -136,4 +137,15 @@ export function formatTime(iso: string): string {
 
 export function formatMoney(amount: string, currency = "USD"): string {
   return Number(amount).toLocaleString(undefined, { style: "currency", currency });
+}
+
+/** 850 → "850 ms", 4200 → "4.2 s", 125000 → "2m 5s". */
+export function formatDuration(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined) return "–";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${Math.round(seconds % 60)}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }

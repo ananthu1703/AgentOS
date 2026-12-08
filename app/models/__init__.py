@@ -25,6 +25,7 @@ from app.models.business import (
     TicketStatus,
 )
 from app.models.document import Document, DocumentChunk
+from app.models.evaluation import EvaluationResult, EvaluationRun, EvaluationStatus
 from app.models.mcp import McpServer
 from app.models.task import Task, TaskStatus
 from app.models.user import Membership, Organization, OrgRole, User
@@ -42,6 +43,9 @@ __all__ = [
     "AuditEvent",
     "Customer",
     "Document",
+    "EvaluationResult",
+    "EvaluationRun",
+    "EvaluationStatus",
     "DocumentChunk",
     "Invoice",
     "InvoiceStatus",

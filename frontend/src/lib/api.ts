@@ -118,6 +118,111 @@ export interface AuditEvent {
   created_at: string;
 }
 
+export interface Member {
+  user_id: string;
+  email: string;
+  full_name: string;
+  role: Role;
+  joined_at: string;
+}
+
+export interface McpServer {
+  id: string;
+  name: string;
+  url: string;
+  has_credentials: boolean;
+  require_approval: boolean;
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface McpTool {
+  name: string;
+  remote_name: string;
+  description: string;
+}
+
+export interface Evaluation {
+  id: string;
+  status: "running" | "completed" | "failed";
+  model: string | null;
+  cases_total: number;
+  cases_passed: number;
+  error: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface EvaluationCheck {
+  name: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface EvaluationResult {
+  case_name: string;
+  request: string;
+  run_id: string | null;
+  passed: boolean;
+  checks: EvaluationCheck[];
+  llm_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: string;
+  model_latency_ms: number;
+  error: string | null;
+}
+
+export interface EvaluationDetail extends Evaluation {
+  results: EvaluationResult[];
+}
+
+export interface AgentStats {
+  agent_name: string;
+  llm_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: string;
+  avg_latency_ms: number | null;
+  p95_latency_ms: number | null;
+  tool_calls: number;
+  failed_tool_calls: number;
+}
+
+export interface Monitoring {
+  days: number;
+  since: string;
+  runs: {
+    total: number;
+    completed: number;
+    failed: number;
+    awaiting_approval: number;
+    in_progress: number;
+    success_rate: number | null;
+    avg_duration_seconds: number | null;
+  };
+  usage: {
+    llm_calls: number;
+    input_tokens: number;
+    output_tokens: number;
+    cache_read_input_tokens: number;
+    cost_usd: string;
+    avg_latency_ms: number | null;
+    p95_latency_ms: number | null;
+  };
+  agents: AgentStats[];
+  tools: { tool_name: string; calls: number; failed: number; approved: number; rejected: number }[];
+  approvals: {
+    requested: number;
+    approved: number;
+    rejected: number;
+    pending: number;
+    median_decision_seconds: number | null;
+  };
+  daily: { day: string; runs: number; failed: number; tokens: number; cost_usd: string }[];
+  latest_evaluation: Evaluation | null;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,

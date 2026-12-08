@@ -14,7 +14,14 @@ const NAV = [
   { href: "/", label: "Agent console", icon: "✦" },
   { href: "/approvals", label: "Approvals", icon: "✓" },
   { href: "/data", label: "Business data", icon: "▦" },
+  { href: "/monitoring", label: "Monitoring", icon: "◔" },
+  { href: "/evaluations", label: "Evaluations", icon: "◎" },
   { href: "/audit", label: "Audit log", icon: "≡" },
+];
+
+const SETTINGS = [
+  { href: "/team", label: "Team", icon: "☺" },
+  { href: "/integrations", label: "Integrations", icon: "⇄" },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -42,7 +49,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <p className="text-xs text-slate-500">Enterprise AI Workforce</p>
         </div>
         <nav className="flex-1 space-y-1 px-3">
-          {NAV.map((item) => {
+          {[...NAV, null, ...SETTINGS].map((item) => {
+            if (item === null) {
+              return (
+                <p key="settings" className="px-3 pt-4 pb-1 text-xs font-medium tracking-wide text-slate-500 uppercase">
+                  Settings
+                </p>
+              );
+            }
             const active =
               item.href === "/" ? pathname === "/" || pathname.startsWith("/runs") : pathname.startsWith(item.href);
             return (

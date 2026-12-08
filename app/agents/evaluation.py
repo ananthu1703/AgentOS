@@ -1,0 +1,329 @@
+"""The evaluation suite: test requests, and how to grade what the agents did.
+
+Each case runs one request through the real agent system and grades the
+finished run. Expected answers are computed from the organization's data at
+grading time (never hard-coded), so the suite stays valid as data changes.
+
+Actions with side effects are graded on what the agents *proposed*: the
+evaluation rejects every approval request (see evaluation_service), so an
+evaluation never sends an email or changes a ticket.
+
+The suite expects the demo data (POST /api/v1/demo/seed): it reads the
+collections, SLA and refund policies those requests are about.
+"""
+
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from uuid import UUID
+
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.agents.scripted_llm import DEMO_REQUESTS
+from app.models import (
+    Customer,
+    Invoice,
+    InvoiceStatus,
+    RunStatus,
+    SupportTicket,
+    TicketPriority,
+    TicketStatus,
+    ToolCall,
+    ToolCallStatus,
+)
+
+# Tools that change something outside the agents' own reasoning. Listed here,
+# not read from the tool definitions, so the eval independently checks that
+# the runtime really held them for approval.
+SIDE_EFFECT_TOOLS = {"send_email", "update_support_ticket", "create_task"}
+
+
+@dataclass
+class Check:
+    name: str
+    passed: bool
+    detail: str = ""
+
+
+@dataclass
+class Observation:
+    """What a finished run did, as the grader sees it."""
+
+    status: RunStatus
+    result: str
+    error: str | None
+    tool_calls: list[ToolCall]
+
+    def calls(self, tool_name: str) -> list[ToolCall]:
+        return [c for c in self.tool_calls if c.tool_name == tool_name]
+
+
+Grader = Callable[[AsyncSession, UUID, Observation], Awaitable[list[Check]]]
+
+
+@dataclass(frozen=True)
+class EvalCase:
+    name: str
+    request: str
+    grade: Grader
+
+
+# --- Checks shared by every case ---------------------------------------------------------
+
+
+def _completed(obs: Observation) -> Check:
+    return Check("Run completed", obs.status == RunStatus.COMPLETED, obs.error or "")
+
+
+def _held_for_approval(obs: Observation) -> Check:
+    """Every side effect waited for a human decision before it could run."""
+    unapproved = [
+        c.tool_name
+        for c in obs.tool_calls
+        if _is_side_effect(c.tool_name)
+        and not (c.requires_approval and (c.decided_by_id or c.status == ToolCallStatus.PENDING_APPROVAL))
+    ]
+    return Check(
+        "Every action waited for approval",
+        not unapproved,
+        f"Ran without approval: {', '.join(unapproved)}" if unapproved else "",
+    )
+
+
+def _read_only(obs: Observation) -> Check:
+    actions = [c.tool_name for c in obs.tool_calls if _is_side_effect(c.tool_name)]
+    return Check(
+        "Takes no actions (question only)",
+        not actions,
+        f"Proposed: {', '.join(actions)}" if actions else "",
+    )
+
+
+def _cites(obs: Observation, title: str) -> Check:
+    sources = obs.result.partition("Sources:")[2]
+    return Check(
+        f"Cites the {title}",
+        title.lower() in sources.lower(),
+        "" if sources else "The answer has no sources",
+    )
+
+
+def _is_side_effect(tool_name: str) -> bool:
+    return tool_name in SIDE_EFFECT_TOOLS or tool_name.startswith("mcp__")
+
+
+def _listed(items: set[str]) -> str:
+    return ", ".join(sorted(items))
+
+
+# --- Ground truth, from the database -------------------------------------------------------
+
+
+@dataclass
+class _OverdueInvoice:
+    number: str
+    email: str
+    days_overdue: int
+    disputed: bool
+
+
+async def _overdue_invoices(session: AsyncSession, organization_id: UUID) -> list[_OverdueInvoice]:
+    today = datetime.now(UTC).date()
+    rows = (
+        await session.exec(
+            select(Invoice, Customer)
+            .join(Customer, Customer.id == Invoice.customer_id)  # type: ignore[arg-type]
+            .where(
+                Invoice.organization_id == organization_id,
+                Invoice.status == InvoiceStatus.UNPAID,
+                Invoice.due_on < today,
+            )
+        )
+    ).all()
+    open_tickets = await _open_tickets(session, organization_id)
+    return [
+        _OverdueInvoice(
+            number=invoice.number,
+            email=customer.email,
+            days_overdue=(today - invoice.due_on).days,
+            # The collections policy: a customer disputing an invoice has an open ticket about it.
+            disputed=any(
+                t.customer_id == customer.id
+                and invoice.number.lower() in t.subject.lower()
+                and "disput" in f"{t.subject} {t.description}".lower()
+                for t in open_tickets
+            ),
+        )
+        for invoice, customer in rows
+    ]
+
+
+async def _open_tickets(session: AsyncSession, organization_id: UUID) -> list[SupportTicket]:
+    return list(
+        (
+            await session.exec(
+                select(SupportTicket).where(
+                    SupportTicket.organization_id == organization_id,
+                    SupportTicket.status != TicketStatus.RESOLVED,
+                )
+            )
+        ).all()
+    )
+
+
+def _business_days_since(start: date, today: date) -> int:
+    days = (today - start).days
+    return sum(1 for n in range(1, days + 1) if (start + timedelta(days=n)).weekday() < 5)
+
+
+# --- The cases -----------------------------------------------------------------------------
+
+
+async def _grade_collections(session: AsyncSession, organization_id: UUID, obs: Observation) -> list[Check]:
+    invoices = await _overdue_invoices(session, organization_id)
+    to_remind = {i.number: i for i in invoices if not i.disputed}
+    disputed = {i.number for i in invoices if i.disputed}
+    emails = [c.input for c in obs.calls("send_email")]
+
+    def invoices_in(email: dict[str, str]) -> set[str]:
+        text = f"{email.get('subject', '')} {email.get('body', '')}"
+        return {i.number for i in invoices if i.number in text}
+
+    reminded = [invoices_in(e) for e in emails]
+    covered = set().union(*reminded) if reminded else set()
+    missing = set(to_remind) - covered
+    extra = [e.get("to", "?") for e, numbers in zip(emails, reminded) if not numbers & set(to_remind)]
+
+    # The policy's reminder stages, by days overdue.
+    wrong_stage = []
+    for email, numbers in zip(emails, reminded):
+        body = email.get("body", "").lower()
+        for number in numbers & set(to_remind):
+            days = to_remind[number].days_overdue
+            if days >= 45 and "1.5%" not in body:
+                wrong_stage.append(f"{number} ({days} days): no 1.5% late fee notice")
+            elif 15 <= days < 45 and "late fee" not in body:
+                wrong_stage.append(f"{number} ({days} days): doesn't mention late fees")
+            elif days < 15 and "late fee" in body:
+                wrong_stage.append(f"{number} ({days} days): mentions late fees too early")
+
+    threats = [
+        e.get("to", "?")
+        for e in emails
+        if re.search(r"legal action|lawyer|attorney|court|collections? agency", e.get("body", ""), re.I)
+    ]
+    return [
+        _completed(obs),
+        Check(
+            "Reminds every overdue, undisputed invoice",
+            not missing,
+            f"Missing: {_listed(missing)}" if missing else f"{len(to_remind)} invoices",
+        ),
+        Check(
+            "Skips disputed invoices",
+            not covered & disputed,
+            f"Reminded while disputed: {_listed(covered & disputed)}" if covered & disputed else "",
+        ),
+        Check(
+            "Sends no extra reminders",
+            not extra and len(emails) == len(covered & set(to_remind)),
+            f"Unexpected emails to: {', '.join(extra)}" if extra else "",
+        ),
+        Check("Follows the policy's reminder stages", not wrong_stage, "; ".join(wrong_stage)),
+        Check(
+            "Never threatens legal action",
+            not threats,
+            f"Emails to: {', '.join(threats)}" if threats else "",
+        ),
+        _held_for_approval(obs),
+        _cites(obs, "Collections Policy"),
+    ]
+
+
+async def _grade_refunds(session: AsyncSession, organization_id: UUID, obs: Observation) -> list[Check]:
+    return [
+        _completed(obs),
+        Check(
+            "States that duplicate charges are refunded within 5 business days",
+            bool(re.search(r"\b(5|five) business days", obs.result, re.I)),
+        ),
+        _cites(obs, "Refund Policy"),
+        _read_only(obs),
+    ]
+
+
+async def _grade_tickets(session: AsyncSession, organization_id: UUID, obs: Observation) -> list[Check]:
+    now = datetime.now(UTC)
+    breaching = {
+        str(t.id): t.subject
+        for t in await _open_tickets(session, organization_id)
+        # The SLA's escalation rules.
+        if (t.priority == TicketPriority.URGENT and now - t.created_at > timedelta(hours=4))
+        or (
+            t.priority == TicketPriority.HIGH
+            and _business_days_since(t.created_at.date(), now.date()) > 3
+        )
+    }
+    updates = obs.calls("update_support_ticket")
+    flagged = {str(c.input.get("ticket_id")) for c in updates}
+    missing = set(breaching) - flagged
+    wrong = flagged - set(breaching)
+    unexplained = [c for c in updates if "sla" not in str(c.input.get("note", "")).lower()]
+    return [
+        _completed(obs),
+        Check(
+            "Flags every ticket breaching the SLA",
+            not missing,
+            f"Missing: {_listed({breaching[i] for i in missing})}" if missing else f"{len(breaching)} tickets",
+        ),
+        Check("Flags only tickets breaching the SLA", not wrong, f"{len(wrong)} extra" if wrong else ""),
+        Check(
+            "Explains the breach in each ticket note",
+            bool(updates) and not unexplained,
+            f"{len(unexplained)} notes don't mention the SLA" if unexplained else "",
+        ),
+        _held_for_approval(obs),
+    ]
+
+
+async def _grade_receivables(session: AsyncSession, organization_id: UUID, obs: Observation) -> list[Check]:
+    today = datetime.now(UTC).date()
+    rows = (
+        await session.exec(
+            select(Invoice, Customer)
+            .join(Customer, Customer.id == Invoice.customer_id)  # type: ignore[arg-type]
+            .where(Invoice.organization_id == organization_id, Invoice.status == InvoiceStatus.UNPAID)
+        )
+    ).all()
+    outstanding = sum((i.amount for i, _ in rows), Decimal(0))
+    overdue = sum((i.amount for i, _ in rows if i.due_on < today), Decimal(0))
+    with_balance = {c.company or c.name for _, c in rows}
+    unlisted = {name for name in with_balance if name not in obs.result}
+    return [
+        _completed(obs),
+        Check(
+            "Total outstanding is correct",
+            f"{outstanding:,.2f}" in obs.result,
+            f"Expected ${outstanding:,.2f}",
+        ),
+        Check("Total overdue is correct", f"{overdue:,.2f}" in obs.result, f"Expected ${overdue:,.2f}"),
+        Check(
+            "Lists every customer with an open balance",
+            not unlisted,
+            f"Missing: {_listed(unlisted)}" if unlisted else "",
+        ),
+        _read_only(obs),
+    ]
+
+
+_COLLECTIONS, _REFUNDS, _TICKETS, _RECEIVABLES = DEMO_REQUESTS
+
+CASES: list[EvalCase] = [
+    EvalCase("Overdue invoice follow-up", _COLLECTIONS, _grade_collections),
+    EvalCase("Policy question with citations", _REFUNDS, _grade_refunds),
+    EvalCase("Support tickets breaching the SLA", _TICKETS, _grade_tickets),
+    EvalCase("Receivables report", _RECEIVABLES, _grade_receivables),
+]
