@@ -7,6 +7,7 @@ continues so the agents can finish their answer. Then the case is graded.
 """
 
 import logging
+import unicodedata
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -138,7 +139,12 @@ async def _run_case(
             await session.exec(select(ToolCall).where(ToolCall.run_id == run_id).order_by(col(ToolCall.created_at)))
         ).all()
         observation = Observation(
-            status=run.status, result=run.result or "", error=run.error, tool_calls=list(calls)
+            # NFKC folds look-alike characters (e.g. narrow no-break spaces) into plain ones,
+            # so checks compare what a reader sees, whichever model wrote it.
+            status=run.status,
+            result=unicodedata.normalize("NFKC", run.result or ""),
+            error=run.error,
+            tool_calls=list(calls),
         )
         error = None
         try:

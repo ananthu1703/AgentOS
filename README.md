@@ -169,7 +169,7 @@ sources as text.
 | Model | Cases | Checks | Notes |
 |---|---|---|---|
 | Scripted demo | 4/4 | 22/22 | Baseline: the scripts follow the policies exactly |
-| Groq `openai/gpt-oss-120b` (free tier) | 1/4 | 17/22 | Stopped to look for a contact that isn't in the documents instead of drafting reminders; missed the escalation rules for 2 SLA tickets; left out the overdue total |
+| Groq `openai/gpt-oss-120b` (free tier) | 0–1/4 | 15–17/22 | 3 runs. Answers policy questions well. Typical misses: reminders that name invoices by internal id instead of invoice number, a duplicate or missing reminder, misreading the SLA's escalation rules, no overdue total |
 | Claude | – | – | Not run yet |
 
 ## Project structure

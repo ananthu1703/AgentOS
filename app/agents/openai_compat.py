@@ -180,9 +180,7 @@ def from_openai_response(response: ChatCompletion, latency_ms: int) -> LLMRespon
     choice = response.choices[0]
     blocks: list[dict[str, Any]] = []
     if choice.message.content:
-        # Some models (gpt-oss) write citations as 【1】; the rest of the app uses [1].
-        text = re.sub(r"【(\d+)(?:†[^】]*)?】", r"[\1]", choice.message.content)
-        blocks.append({"type": "text", "text": text})
+        blocks.append({"type": "text", "text": _clean_text(choice.message.content)})
     for call in choice.message.tool_calls or []:
         function = getattr(call, "function", None)
         if function is None:  # a non-function (custom) tool call: not something we offer
@@ -205,10 +203,20 @@ def from_openai_response(response: ChatCompletion, latency_ms: int) -> LLMRespon
     )
 
 
+# Typographic spaces and hyphens some models (gpt-oss) put between words and digits.
+# They look normal but break search, matching and copy-paste, and would end up in emails.
+_PLAIN = str.maketrans({"\u00a0": " ", "\u2007": " ", "\u2009": " ", "\u202f": " ", "\u2011": "-"})
+
+
+def _clean_text(text: str) -> str:
+    # Some models (gpt-oss) write citations as 【1】 or 【1†L3-L5】; the rest of the app uses [1].
+    return re.sub(r"【(\d+)(?:†[^】]*)?】", r"[\1]", text.translate(_PLAIN))
+
+
 def _parse_arguments(arguments: str) -> dict[str, Any]:
     """Models occasionally emit invalid JSON; the tool's input validation then reports it."""
     try:
-        parsed = json.loads(arguments or "{}")
+        parsed = json.loads(_clean_text(arguments or "{}"))
     except json.JSONDecodeError:
         return {"_invalid_arguments": arguments[:2000]}
     return parsed if isinstance(parsed, dict) else {"_invalid_arguments": arguments[:2000]}

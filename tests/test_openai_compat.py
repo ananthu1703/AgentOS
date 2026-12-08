@@ -13,6 +13,7 @@ from app.agents.llm import LLMConfigurationError
 from app.agents.openai_compat import (
     SOURCES_INSTRUCTION,
     OpenAICompatibleLLM,
+    _clean_text,
     to_openai_messages,
     to_openai_tool,
 )
@@ -71,6 +72,13 @@ def test_conversation_is_translated_to_chat_completions() -> None:
         },
         {"role": "tool", "tool_call_id": "call_2", "content": "Error: boom"},
     ]
+
+
+def test_model_text_is_cleaned_up() -> None:
+    # Narrow no-break spaces, non-breaking hyphens and 【n】 markers, as gpt-oss writes them.
+    assert _clean_text("Marcus Lee owes $12,500 ‑ see 【1†L3-L5】 and 【2】") == (
+        "Marcus Lee owes $12,500 - see [1] and [2]"
+    )
 
 
 def test_tool_definition_is_translated() -> None:
