@@ -11,6 +11,8 @@ os.environ["DATABASE_URL"] = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://agentos:agentos@localhost:5432/agentos_test"
 )
 os.environ["JWT_SECRET_KEY"] = "test-secret-key-not-for-production-use-0123456789"
+# A throwaway key (tests only), so tests never depend on a local .env.
+os.environ["SECRETS_ENCRYPTION_KEY"] = "XZQj_mC3VJ1HoaX_5ai-fhlfR6cvMSW2DOoHjkzCfXo="
 # Tests choose their LLM explicitly, whatever the local .env says.
 os.environ["LLM_PROVIDER"] = "claude"
 
