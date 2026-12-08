@@ -42,7 +42,8 @@ Roles: `member` < `approver` < `admin`.
 
 ## Agents
 
-Set `ANTHROPIC_API_KEY` in `.env` (model: `AGENT_MODEL`, default `claude-opus-5-5`).
+Agents call Claude: set `ANTHROPIC_API_KEY` in `.env`, or sign in with `ant auth login`
+(model: `AGENT_MODEL`, default `claude-opus-5-5`). No credits? Use scripted demo mode (below).
 
 1. `POST /api/v1/runs` `{"request": "..."}` – returns `202` at once; agents run in the background.
 2. `GET /api/v1/runs/{id}` – status, final result, every agent and tool call, tokens and cost.
@@ -50,7 +51,7 @@ Set `ANTHROPIC_API_KEY` in `.env` (model: `AGENT_MODEL`, default `claude-opus-5-
    to do; an `approver` or `admin` calls `POST /api/v1/approvals/{id}/approve` (or `/reject`,
    optionally with `{"comment": "..."}`), and the run continues.
 
-Agents are defined in `app/agents/definitions.py`; their tools in `app/agents/tools.py`.
+Agents are defined in `app/agents/definitions.py`; their tools in `app/agents/tools/`.
 Tests use a scripted fake (`tests/fake_llm.py`), so they never call the real API.
 
 ### Specialist agents
@@ -69,6 +70,20 @@ Tests use a scripted fake (`tests/fake_llm.py`), so they never call the real API
 2. `POST /api/v1/runs` with e.g. `"Follow up on overdue invoices according to our collections policy"`.
 3. Approve the drafted emails at `/api/v1/approvals`; sent emails appear in `GET /api/v1/outbox`
    (no email provider is connected yet, so they wait there as `pending_delivery`).
+
+### Scripted demo mode (no Claude API needed)
+
+Set `LLM_PROVIDER=scripted` in `.env`. Claude is then replaced by
+`app/agents/scripted_llm.py`, which plays each agent from a script for these requests:
+
+- "Follow up on overdue invoices according to our collections policy"
+- "What does our refund policy say about duplicate charges?"
+- "Investigate our open support tickets and flag anything breaching the SLA"
+- "Give me a report on receivables by customer"
+
+Only the agents' decisions are scripted. The tools are real: SQL runs in the sandbox, the
+documents are searched and cited, and emails and ticket updates wait for approval and are
+audited. Other requests get a reply explaining the mode. Set `LLM_PROVIDER=claude` for real agents.
 
 ### Documents
 

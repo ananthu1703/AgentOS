@@ -101,18 +101,49 @@ async def execute_run(
         run = await _claim_run(session, run_id)
         if run is None:
             return
-        ctx = _RunContext(session=session, llm=llm, run=run)
-        try:
-            root = await _get_or_create_root(ctx)
-            result = await _run_invocation(ctx, root)
-        except AwaitingApproval:
-            return  # status was set to AWAITING_APPROVAL when the call was recorded
-        except Exception as exc:
-            logger.exception("Agent run %s failed", run_id)
-            await session.rollback()
-            await _finish_run(session, run_id, RunStatus.FAILED, error=_describe(exc))
+        while True:
+            ctx = _RunContext(session=session, llm=llm, run=run)
+            try:
+                root = await _get_or_create_root(ctx)
+                result = await _run_invocation(ctx, root)
+            except AwaitingApproval:
+                if await _pause_run(session, run):
+                    return
+                # Every pending call was decided while this execution was busy
+                # (the run wasn't paused then, so nobody resumed it): carry on,
+                # with fresh copies of the rows other sessions changed.
+                session.expunge_all()
+                run = await session.get_one(AgentRun, run_id)
+                continue
+            except Exception as exc:
+                logger.exception("Agent run %s failed", run_id)
+                await session.rollback()
+                await _finish_run(session, run_id, RunStatus.FAILED, error=_describe(exc))
+                return
+            await _finish_run(session, run_id, RunStatus.COMPLETED, result=result)
             return
-        await _finish_run(session, run_id, RunStatus.COMPLETED, result=result)
+
+
+async def _pause_run(session: AsyncSession, run: AgentRun) -> bool:
+    """Mark the run as waiting for humans, unless nothing is left to decide.
+
+    Locks the run row, like `run_service.decide_tool_call` does: a decision
+    either commits first (and is seen here) or waits and then sees the run
+    paused (and queues it). Either way the run can't stall or run twice.
+    """
+    await session.refresh(run, with_for_update=True)
+    pending = await session.exec(
+        select(ToolCall.id)
+        .where(ToolCall.run_id == run.id, ToolCall.status == ToolCallStatus.PENDING_APPROVAL)
+        .limit(1)
+    )
+    if pending.first() is None:
+        await session.rollback()
+        return False
+    run.status = RunStatus.AWAITING_APPROVAL
+    session.add(run)
+    await session.commit()
+    return True
 
 
 async def _claim_run(session: AsyncSession, run_id: UUID) -> AgentRun | None:
@@ -205,7 +236,17 @@ async def _run_invocation(ctx: _RunContext, inv: AgentInvocation) -> str:
 
             # All results go back in ONE user message (the API expects this).
             tools = await _tools_for(ctx, agent)
-            results = [await _handle_tool_use(ctx, inv, tools, block) for block in tool_uses]
+            results = []
+            needs_approval = False
+            for block in tool_uses:
+                try:
+                    results.append(await _handle_tool_use(ctx, inv, tools, block))
+                except AwaitingApproval:
+                    # Keep going, so every action Claude asked for in this turn
+                    # is queued for review at once, not one per resume.
+                    needs_approval = True
+            if needs_approval:
+                raise AwaitingApproval
             _append(inv, {"role": "user", "content": results})
             ctx.session.add(inv)
             await ctx.session.commit()
@@ -274,6 +315,7 @@ async def _handle_tool_use(
         )
     )
     call = result.first()
+    is_new = call is None
     if call is None:
         call = ToolCall(
             organization_id=ctx.run.organization_id,
@@ -295,7 +337,7 @@ async def _handle_tool_use(
 
     match call.status:
         case ToolCallStatus.PENDING_APPROVAL:
-            await _pause_for_approval(ctx, call)
+            await _request_approval(ctx, call, is_new=is_new)
         case ToolCallStatus.REJECTED:
             reason = f" Reason: {call.decision_comment}" if call.decision_comment else ""
             return _tool_result(block, f"A human reviewer rejected this action.{reason}", True)
@@ -339,10 +381,11 @@ async def _handle_tool_use(
     return _tool_result(block, output, False)
 
 
-async def _pause_for_approval(ctx: _RunContext, call: ToolCall) -> None:
+async def _request_approval(ctx: _RunContext, call: ToolCall, *, is_new: bool) -> None:
+    """Record the request (once) and unwind; `execute_run` then pauses the run."""
+    if not is_new:  # still waiting from an earlier pass: already requested and audited
+        raise AwaitingApproval
     run = ctx.run
-    run.status = RunStatus.AWAITING_APPROVAL
-    ctx.session.add(run)
     audit_service.record_event(
         ctx.session,
         organization_id=run.organization_id,

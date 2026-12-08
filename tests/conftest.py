@@ -11,6 +11,8 @@ os.environ["DATABASE_URL"] = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://agentos:agentos@localhost:5432/agentos_test"
 )
 os.environ["JWT_SECRET_KEY"] = "test-secret-key-not-for-production-use-0123456789"
+# Tests choose their LLM explicitly, whatever the local .env says.
+os.environ["LLM_PROVIDER"] = "claude"
 
 import asyncio  # noqa: E402
 from collections.abc import Callable, Iterator  # noqa: E402

@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     # Claude API. If unset, the SDK falls back to ANTHROPIC_API_KEY in the real
     # environment or an `ant auth login` profile.
     anthropic_api_key: SecretStr | None = None
+    # "scripted" replaces Claude with app/agents/scripted_llm.py: the demo
+    # scenarios run end to end with real tools, without API credits.
+    llm_provider: Literal["claude", "scripted"] = "claude"
     agent_model: str = "claude-opus-5-5"
     # Safety limit: max Claude responses per agent invocation.
     agent_max_turns: int = 20

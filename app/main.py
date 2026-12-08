@@ -1,10 +1,12 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 
-from app.agents.llm import AnthropicLLM
+from app.agents.llm import AnthropicLLM, LLMClient
+from app.agents.scripted_llm import ScriptedLLM
 from app.api import (
     approvals,
     audit,
@@ -23,6 +25,8 @@ from app.config import get_settings
 from app.db import create_engine, create_session_factory
 from app.services.errors import ConflictError, NotFoundError, ServiceError
 
+logger = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -30,7 +34,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     engine = create_engine(settings.database_url)
     app.state.session_factory = create_session_factory(engine)
-    app.state.llm = AnthropicLLM(settings)  # tests replace this with a fake
+    llm: LLMClient
+    if settings.llm_provider == "scripted":
+        logger.warning("LLM_PROVIDER=scripted: agents follow demo scripts, Claude is not called")
+        llm = ScriptedLLM()
+    else:
+        llm = AnthropicLLM(settings)
+    app.state.llm = llm  # tests replace this with a fake
     yield
     await engine.dispose()
 
