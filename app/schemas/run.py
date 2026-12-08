@@ -1,0 +1,80 @@
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.models import InvocationStatus, RunStatus, ToolCallStatus
+
+
+class RunCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    request: str = Field(min_length=1, max_length=10_000)
+
+
+class RunRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    created_by_id: UUID
+    request: str
+    status: RunStatus
+    result: str | None
+    error: str | None
+    created_at: datetime
+    completed_at: datetime | None
+
+
+class InvocationRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    parent_id: UUID | None
+    agent_name: str
+    input: str
+    status: InvocationStatus
+    result: str | None
+    created_at: datetime
+
+
+class ToolCallRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    run_id: UUID
+    invocation_id: UUID
+    agent_name: str
+    tool_name: str
+    input: dict[str, Any]
+    requires_approval: bool
+    status: ToolCallStatus
+    output: str | None
+    decided_by_id: UUID | None
+    decided_at: datetime | None
+    decision_comment: str | None
+    created_at: datetime
+
+
+class RunUsage(BaseModel):
+    llm_calls: int
+    input_tokens: int
+    output_tokens: int
+    cache_read_input_tokens: int
+    cache_creation_input_tokens: int
+    cost_usd: Decimal
+
+
+class RunDetail(RunRead):
+    """Everything that happened in a run: which agents ran, what they did, what it cost."""
+
+    usage: RunUsage
+    invocations: list[InvocationRead]
+    tool_calls: list[ToolCallRead]
+
+
+class ApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    comment: str | None = Field(default=None, max_length=1000)

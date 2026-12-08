@@ -1,0 +1,463 @@
+"""Executes agent runs: the Claude tool-use loop, delegation and approval pauses.
+
+How a run executes
+------------------
+Every agent conversation lives in an `AgentInvocation` row, and every step is
+committed before the next one starts. The loop reads the conversation's last
+message and decides what to do:
+
+* last message is from the user (or holds tool results)  -> ask Claude
+* last message is Claude's, with tool_use blocks          -> run those tools
+* last message is Claude's, without tool_use blocks       -> the agent is done
+
+Because the next step depends only on what is stored, the same code both
+starts a run and resumes it after a human approves or rejects a tool call: it
+simply re-enters the loop. Tool calls already finished are not re-run; their
+stored result is reused.
+
+Delegation is a tool call too: the orchestrator's `delegate_to_agent` call
+creates a child invocation and runs it, so an approval pause deep inside a
+specialist pauses the whole run and resumes it from the same place.
+"""
+
+import logging
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.agents.definitions import (
+    AGENTS,
+    DELEGATE_TOOL_API,
+    DELEGATE_TOOL_NAME,
+    AgentDefinition,
+    DelegateInput,
+)
+from app.agents.llm import LLMClient, LLMConfigurationError, compute_cost_usd
+from app.agents.tools import Tool, ToolContext, ToolError
+from app.agents.tools.mcp import load_mcp_tools
+from app.config import get_settings
+from app.models import (
+    ActorType,
+    AgentInvocation,
+    AgentRun,
+    InvocationStatus,
+    LLMCall,
+    RunStatus,
+    ToolCall,
+    ToolCallStatus,
+)
+from app.services import audit_service
+
+logger = logging.getLogger(__name__)
+
+MAX_TOKENS = 16000
+
+
+class AwaitingApproval(Exception):
+    """Raised to unwind the loop when a tool call needs a human decision."""
+
+
+class AgentError(Exception):
+    """The agent could not finish (refusal, turn limit, ...)."""
+
+
+@dataclass
+class _RunContext:
+    session: AsyncSession
+    llm: LLMClient
+    run: AgentRun
+    # MCP tools are fetched once per execution (not per turn): the tool list
+    # must stay stable within a conversation, and it keeps the prompt cache warm.
+    mcp_tools: dict[str, Tool] | None = field(default=None)
+
+
+async def _tools_for(ctx: _RunContext, agent: AgentDefinition) -> dict[str, Tool]:
+    if not agent.uses_mcp_tools:
+        return agent.tools
+    if ctx.mcp_tools is None:
+        ctx.mcp_tools = await load_mcp_tools(ctx.session, ctx.run.organization_id)
+    return {**agent.tools, **ctx.mcp_tools}
+
+
+def _tool_definitions(agent: AgentDefinition, tools: dict[str, Tool]) -> list[dict[str, Any]]:
+    """Tool definitions sent to Claude, in a stable order (for prompt caching)."""
+    definitions = [tool.to_api() for tool in tools.values()]
+    if agent.can_delegate:
+        definitions.append(DELEGATE_TOOL_API)
+    return definitions
+
+
+async def execute_run(
+    run_id: UUID, session_factory: async_sessionmaker[AsyncSession], llm: LLMClient
+) -> None:
+    """Start or resume a run. Safe to call for any run: it only acts on QUEUED runs."""
+    async with session_factory() as session:
+        run = await _claim_run(session, run_id)
+        if run is None:
+            return
+        ctx = _RunContext(session=session, llm=llm, run=run)
+        try:
+            root = await _get_or_create_root(ctx)
+            result = await _run_invocation(ctx, root)
+        except AwaitingApproval:
+            return  # status was set to AWAITING_APPROVAL when the call was recorded
+        except Exception as exc:
+            logger.exception("Agent run %s failed", run_id)
+            await session.rollback()
+            await _finish_run(session, run_id, RunStatus.FAILED, error=_describe(exc))
+            return
+        await _finish_run(session, run_id, RunStatus.COMPLETED, result=result)
+
+
+async def _claim_run(session: AsyncSession, run_id: UUID) -> AgentRun | None:
+    # Row lock + status check: if two resumes race, only one proceeds.
+    result = await session.exec(
+        select(AgentRun).where(AgentRun.id == run_id).with_for_update(skip_locked=True)
+    )
+    run = result.first()
+    if run is None or run.status != RunStatus.QUEUED:
+        await session.rollback()
+        return None
+    run.status = RunStatus.RUNNING
+    session.add(run)
+    await session.commit()
+    return run
+
+
+async def _finish_run(
+    session: AsyncSession,
+    run_id: UUID,
+    status: RunStatus,
+    *,
+    result: str | None = None,
+    error: str | None = None,
+) -> None:
+    run = await session.get(AgentRun, run_id)
+    assert run is not None
+    run.status = status
+    run.result = result
+    run.error = error
+    run.completed_at = datetime.now(UTC)
+    session.add(run)
+    audit_service.record_event(
+        session,
+        organization_id=run.organization_id,
+        actor_type=ActorType.SYSTEM,
+        actor_id=None,
+        action=f"run.{status}",
+        resource_type="agent_run",
+        resource_id=run.id,
+        details={"error": error} if error else {},
+    )
+    await session.commit()
+
+
+def _describe(exc: Exception) -> str:
+    if isinstance(exc, AgentError | LLMConfigurationError):
+        return str(exc)
+    return f"Internal error while running agents ({type(exc).__name__})"
+
+
+async def _get_or_create_root(ctx: _RunContext) -> AgentInvocation:
+    result = await ctx.session.exec(
+        select(AgentInvocation).where(
+            AgentInvocation.run_id == ctx.run.id, AgentInvocation.parent_id.is_(None)  # type: ignore[union-attr]
+        )
+    )
+    root = result.first()
+    if root is None:
+        root = AgentInvocation(
+            run_id=ctx.run.id,
+            agent_name="orchestrator",
+            input=ctx.run.request,
+            messages=[{"role": "user", "content": ctx.run.request}],
+        )
+        ctx.session.add(root)
+        await ctx.session.commit()
+    return root
+
+
+async def _run_invocation(ctx: _RunContext, inv: AgentInvocation) -> str:
+    """Drive one agent's conversation to its final answer."""
+    if inv.status == InvocationStatus.COMPLETED:
+        return inv.result or ""
+    agent = AGENTS[inv.agent_name]
+    max_turns = get_settings().agent_max_turns
+
+    while True:
+        last = inv.messages[-1]
+
+        if last["role"] == "assistant":
+            tool_uses = [b for b in last["content"] if b.get("type") == "tool_use"]
+            if not tool_uses:
+                text = render_text_with_citations(last["content"])
+                inv.status = InvocationStatus.COMPLETED
+                inv.result = text
+                ctx.session.add(inv)
+                await ctx.session.commit()
+                return text
+
+            # All results go back in ONE user message (the API expects this).
+            tools = await _tools_for(ctx, agent)
+            results = [await _handle_tool_use(ctx, inv, tools, block) for block in tool_uses]
+            _append(inv, {"role": "user", "content": results})
+            ctx.session.add(inv)
+            await ctx.session.commit()
+            continue
+
+        turns = sum(1 for m in inv.messages if m["role"] == "assistant")
+        if turns >= max_turns:
+            raise AgentError(f"Agent '{agent.name}' exceeded {max_turns} turns")
+
+        response = await ctx.llm.create_message(
+            system=agent.system_prompt,
+            tools=_tool_definitions(agent, await _tools_for(ctx, agent)),
+            messages=inv.messages,
+            effort=agent.effort,
+            max_tokens=MAX_TOKENS,
+        )
+        ctx.session.add(
+            LLMCall(
+                organization_id=ctx.run.organization_id,
+                run_id=ctx.run.id,
+                invocation_id=inv.id,
+                agent_name=agent.name,
+                model=response.model,
+                input_tokens=response.input_tokens,
+                output_tokens=response.output_tokens,
+                cache_creation_input_tokens=response.cache_creation_input_tokens,
+                cache_read_input_tokens=response.cache_read_input_tokens,
+                cost_usd=compute_cost_usd(response),
+                latency_ms=response.latency_ms,
+                stop_reason=response.stop_reason,
+                request_id=response.request_id,
+            )
+        )
+        if response.stop_reason == "refusal":
+            await ctx.session.commit()  # keep the usage record
+            category = response.refusal_category or "unspecified"
+            raise AgentError(f"Agent '{agent.name}' declined the request ({category})")
+        if response.stop_reason == "max_tokens":
+            await ctx.session.commit()
+            raise AgentError(f"Agent '{agent.name}' hit the output token limit")
+
+        # The assistant turn is stored exactly as returned (thinking blocks
+        # included): the API requires them to be passed back unchanged.
+        _append(inv, {"role": "assistant", "content": response.content})
+        ctx.session.add(inv)
+        await ctx.session.commit()
+
+
+def _append(inv: AgentInvocation, message: dict[str, Any]) -> None:
+    # Assign a new list so SQLAlchemy detects the JSONB change.
+    inv.messages = [*inv.messages, message]
+
+
+async def _handle_tool_use(
+    ctx: _RunContext, inv: AgentInvocation, tools: dict[str, Tool], block: dict[str, Any]
+) -> dict[str, Any]:
+    """Run one tool_use block (or reuse its stored outcome) and return a tool_result."""
+    agent = AGENTS[inv.agent_name]
+    name: str = block["name"]
+    is_delegate = name == DELEGATE_TOOL_NAME and agent.can_delegate
+    tool = tools.get(name)
+
+    result = await ctx.session.exec(
+        select(ToolCall).where(
+            ToolCall.invocation_id == inv.id, ToolCall.tool_use_id == block["id"]
+        )
+    )
+    call = result.first()
+    if call is None:
+        call = ToolCall(
+            organization_id=ctx.run.organization_id,
+            run_id=ctx.run.id,
+            invocation_id=inv.id,
+            tool_use_id=block["id"],
+            agent_name=agent.name,
+            tool_name=name,
+            input=block.get("input") or {},
+            requires_approval=bool(tool and tool.requires_approval),
+            status=ToolCallStatus.APPROVED,
+        )
+        if tool is None and not is_delegate:
+            call.status = ToolCallStatus.FAILED
+            call.output = f"Unknown tool '{name}'"
+        elif call.requires_approval:
+            call.status = ToolCallStatus.PENDING_APPROVAL
+        ctx.session.add(call)
+
+    match call.status:
+        case ToolCallStatus.PENDING_APPROVAL:
+            await _pause_for_approval(ctx, call)
+        case ToolCallStatus.REJECTED:
+            reason = f" Reason: {call.decision_comment}" if call.decision_comment else ""
+            return _tool_result(block, f"A human reviewer rejected this action.{reason}", True)
+        case ToolCallStatus.SUCCEEDED:
+            return _tool_result(block, call.output_blocks or call.output or "", False)
+        case ToolCallStatus.FAILED:
+            return _tool_result(block, call.output or "Tool failed", True)
+        case ToolCallStatus.EXECUTING if not is_delegate:
+            # A previous attempt crashed mid-execution. Running it again could
+            # duplicate a side effect, so report the unknown outcome instead.
+            await _complete_call(ctx, inv, call, "Outcome unknown: execution was interrupted", False)
+            return _tool_result(block, call.output or "", True)
+
+    # APPROVED (or a delegation that is still in progress): execute.
+    if call.status == ToolCallStatus.APPROVED:
+        call.status = ToolCallStatus.EXECUTING
+        ctx.session.add(call)
+        await ctx.session.commit()
+
+    try:
+        if is_delegate:
+            output: str | list[dict[str, Any]] = await _delegate(ctx, inv, block)
+        else:
+            assert tool is not None
+            tool_ctx = ToolContext(
+                session=ctx.session,
+                engine=ctx.session.bind,  # type: ignore[arg-type]
+                organization_id=ctx.run.organization_id,
+                user_id=ctx.run.created_by_id,
+                run_id=ctx.run.id,
+                agent_name=agent.name,
+                invocation_id=inv.id,
+                approved_by_id=call.decided_by_id,
+            )
+            output = await tool.handler(tool_ctx, call.input)
+    except (ToolError, ValidationError, AgentError) as exc:
+        await _complete_call(ctx, inv, call, str(exc), False)
+        return _tool_result(block, str(exc), True)
+
+    await _complete_call(ctx, inv, call, output, True)
+    return _tool_result(block, output, False)
+
+
+async def _pause_for_approval(ctx: _RunContext, call: ToolCall) -> None:
+    run = ctx.run
+    run.status = RunStatus.AWAITING_APPROVAL
+    ctx.session.add(run)
+    audit_service.record_event(
+        ctx.session,
+        organization_id=run.organization_id,
+        actor_type=ActorType.AGENT,
+        actor_id=call.invocation_id,
+        action="tool.approval_requested",
+        resource_type="tool_call",
+        resource_id=call.id,
+        details={
+            "agent": call.agent_name,
+            "tool": call.tool_name,
+            "input": call.input,
+            "run_id": str(run.id),
+        },
+    )
+    await ctx.session.commit()
+    raise AwaitingApproval
+
+
+async def _complete_call(
+    ctx: _RunContext,
+    inv: AgentInvocation,
+    call: ToolCall,
+    output: str | list[dict[str, Any]],
+    succeeded: bool,
+) -> None:
+    call.status = ToolCallStatus.SUCCEEDED if succeeded else ToolCallStatus.FAILED
+    if isinstance(output, str):
+        call.output = output
+    else:
+        call.output_blocks = output
+    ctx.session.add(call)
+    audit_service.record_event(
+        ctx.session,
+        organization_id=ctx.run.organization_id,
+        actor_type=ActorType.AGENT,
+        actor_id=inv.id,
+        action="tool.executed",
+        resource_type="tool_call",
+        resource_id=call.id,
+        details={
+            "agent": call.agent_name,
+            "tool": call.tool_name,
+            "succeeded": succeeded,
+            "run_id": str(ctx.run.id),
+        },
+    )
+    await ctx.session.commit()
+
+
+async def _delegate(ctx: _RunContext, parent: AgentInvocation, block: dict[str, Any]) -> str:
+    data = DelegateInput.model_validate(block.get("input") or {})
+    result = await ctx.session.exec(
+        select(AgentInvocation).where(
+            AgentInvocation.run_id == ctx.run.id,
+            AgentInvocation.parent_tool_use_id == block["id"],
+        )
+    )
+    child = result.first()
+    if child is None:
+        child = AgentInvocation(
+            run_id=ctx.run.id,
+            parent_id=parent.id,
+            parent_tool_use_id=block["id"],
+            agent_name=data.agent,
+            input=data.task,
+            messages=[{"role": "user", "content": data.task}],
+        )
+        ctx.session.add(child)
+        await ctx.session.commit()
+    try:
+        return await _run_invocation(ctx, child)
+    except AgentError:
+        child.status = InvocationStatus.FAILED
+        ctx.session.add(child)
+        await ctx.session.commit()
+        raise  # reported to the orchestrator as a failed tool call
+
+
+def _tool_result(
+    block: dict[str, Any], content: str | list[dict[str, Any]], is_error: bool
+) -> dict[str, Any]:
+    result: dict[str, Any] = {"type": "tool_result", "tool_use_id": block["id"], "content": content}
+    if is_error:
+        result["is_error"] = True
+    return result
+
+
+def render_text_with_citations(content: list[dict[str, Any]]) -> str:
+    """Join an answer's text blocks, turning citations into [n] markers + a Sources list.
+
+    The answer is passed on as plain text (to the orchestrator, or to the user),
+    so citations must survive as text: the API rejects structured citations in
+    user-role messages.
+    """
+    parts: list[str] = []
+    sources: dict[str, tuple[int, str, str]] = {}  # source -> (n, title, quote)
+    for block in content:
+        if block.get("type") != "text":
+            continue
+        parts.append(block["text"])
+        markers = []
+        for citation in block.get("citations") or []:
+            key = citation.get("source") or citation.get("document_title") or "source"
+            if key not in sources:
+                title = citation.get("title") or citation.get("document_title") or key
+                quote = " ".join((citation.get("cited_text") or "").split())
+                sources[key] = (len(sources) + 1, title, quote[:200])
+            marker = f"[{sources[key][0]}]"
+            if marker not in markers:
+                markers.append(marker)
+        if markers:
+            parts.append("".join(markers))
+    text = "".join(parts).strip()
+    if sources:
+        lines = [f'[{n}] {title}: "{quote}"' for n, title, quote in sources.values()]
+        text += "\n\nSources:\n" + "\n".join(lines)
+    return text
