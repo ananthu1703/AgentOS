@@ -1,0 +1,173 @@
+"use client";
+
+// One run, live: the final answer, actions waiting for approval, and a timeline
+// of every delegation and tool call. Polls while the agents are working.
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+
+import { ApprovalCard, ToolInput } from "@/components/approval-card";
+import { AGENTS, AgentTag, Badge, Card, ErrorNote, MarkdownText, cx } from "@/components/ui";
+import type { RunDetail, ToolCall } from "@/lib/api";
+import { useApi } from "@/lib/session";
+
+const ACTIVE = new Set(["queued", "running"]);
+
+export default function RunPage() {
+  const { id } = useParams<{ id: string }>();
+  const { data: run, error, mutate } = useApi<RunDetail>(`/runs/${id}`, {
+    // Fast while agents work; slower while waiting (a decision may come from another tab).
+    refreshInterval: (data) =>
+      !data || ACTIVE.has(data.status) ? 1000 : data.status === "awaiting_approval" ? 3000 : 0,
+  });
+
+  if (error) return <ErrorNote error={error} />;
+  if (!run) return <p className="text-slate-400">Loading…</p>;
+
+  const pending = run.tool_calls.filter((c) => c.status === "pending_approval");
+  const isScripted = run.usage.llm_calls > 0 && run.usage.input_tokens === 0;
+
+  return (
+    <div className="mx-auto max-w-4xl space-y-6">
+      <div>
+        <Link href="/" className="text-sm text-slate-500 hover:text-slate-900">
+          ← Agent console
+        </Link>
+        <div className="mt-2 flex items-start justify-between gap-4">
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900">{run.request}</h1>
+          <Badge value={run.status} />
+        </div>
+        <p className="mt-1 text-xs text-slate-500">
+          {run.usage.llm_calls} model calls ·{" "}
+          {isScripted
+            ? "scripted demo mode (no Claude API cost)"
+            : `${(run.usage.input_tokens + run.usage.output_tokens).toLocaleString()} tokens · $${Number(run.usage.cost_usd).toFixed(4)}`}
+        </p>
+      </div>
+
+      {pending.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold text-amber-800">
+            Waiting for approval ({pending.length}): the run continues once these are decided
+          </h2>
+          {pending.map((call) => (
+            <ApprovalCard key={call.id} call={call} onDecided={() => mutate()} />
+          ))}
+        </section>
+      )}
+
+      {run.result && (
+        <Card className="p-5">
+          <h2 className="mb-3 text-sm font-semibold text-slate-900">Result</h2>
+          <MarkdownText>{run.result}</MarkdownText>
+        </Card>
+      )}
+      {run.error && <ErrorNote error={run.error} />}
+
+      <section>
+        <h2 className="mb-3 text-sm font-semibold text-slate-900">How the agents worked</h2>
+        <Timeline run={run} />
+      </section>
+    </div>
+  );
+}
+
+function Timeline({ run }: { run: RunDetail }) {
+  // Depth of each agent conversation: orchestrator 0, specialists 1.
+  const byId = new Map(run.invocations.map((i) => [i.id, i]));
+  const depth = (invocationId: string): number => {
+    const parent = byId.get(invocationId)?.parent_id;
+    return parent ? 1 + depth(parent) : 0;
+  };
+  const calls = [...run.tool_calls].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const working = ACTIVE.has(run.status);
+
+  return (
+    <Card className="p-5">
+      <ol className="space-y-4">
+        <li className="flex items-center gap-2 text-sm">
+          <AgentTag name="orchestrator" />
+          <span className="text-slate-600">received the request and planned the work</span>
+        </li>
+        {calls.map((call) => (
+          <li key={call.id} className={cx(depth(call.invocation_id) > 0 && "ml-8 border-l-2 border-slate-100 pl-4")}>
+            <TimelineStep call={call} waiting={run.status === "awaiting_approval"} />
+          </li>
+        ))}
+        {working && (
+          <li className="flex items-center gap-2 text-sm text-slate-400">
+            <span className="size-2 animate-pulse rounded-full bg-indigo-500" /> Agents are working…
+          </li>
+        )}
+      </ol>
+    </Card>
+  );
+}
+
+function TimelineStep({ call, waiting }: { call: ToolCall; waiting: boolean }) {
+  const input = call.input as Record<string, string>;
+  if (call.tool_name === "delegate_to_agent") {
+    const target = AGENTS[input.agent]?.label ?? input.agent;
+    return (
+      <div className="space-y-2">
+        <p className="flex flex-wrap items-center gap-2 text-sm">
+          <AgentTag name={call.agent_name} />
+          <span className="text-slate-600">delegated to</span>
+          <AgentTag name={input.agent} />
+          {call.status === "executing" ? (
+            <Badge value={waiting ? "awaiting_approval" : "running"} />
+          ) : (
+            <Badge value={call.status} />
+          )}
+        </p>
+        <p className="rounded-lg bg-slate-50 px-3 py-2 text-sm whitespace-pre-wrap text-slate-600">
+          {input.task.split("\n")[0]}
+        </p>
+        {call.output && (
+          <details className="text-sm">
+            <summary className="cursor-pointer text-indigo-600">Report from {target}</summary>
+            <div className="mt-2 rounded-lg border border-slate-100 p-3">
+              <MarkdownText>{call.output}</MarkdownText>
+            </div>
+          </details>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2">
+      <p className="flex flex-wrap items-center gap-2 text-sm">
+        <AgentTag name={call.agent_name} />
+        <span className="text-slate-600">used</span>
+        <code className="text-slate-900">{call.tool_name}</code>
+        <Badge value={call.status} />
+        {call.requires_approval && <span className="text-xs text-slate-400">needs approval</span>}
+      </p>
+      {/* Emails are shown in full in the approval cards and the outbox. */}
+      <ToolInput call={call} compact />
+      {call.decision_comment && (
+        <p className="text-xs text-slate-500">Reviewer: “{call.decision_comment}”</p>
+      )}
+      {call.output && <ToolOutput call={call} />}
+    </div>
+  );
+}
+
+function ToolOutput({ call }: { call: ToolCall }) {
+  let pretty = call.output ?? "";
+  try {
+    pretty = JSON.stringify(JSON.parse(pretty), null, 2);
+  } catch {
+    // plain text output
+  }
+  return (
+    <details className="text-sm">
+      <summary className={cx("cursor-pointer", call.status === "failed" ? "text-red-600" : "text-slate-500")}>
+        {call.status === "failed" ? "Error" : "Output"}
+      </summary>
+      <pre className="mt-2 max-h-64 overflow-auto rounded-lg bg-slate-50 px-3 py-2 font-mono text-xs text-slate-700">
+        {pretty}
+      </pre>
+    </details>
+  );
+}

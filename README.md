@@ -2,7 +2,8 @@
 
 [![Tests](https://github.com/ananthu1703/AgentOS/actions/workflows/tests.yml/badge.svg)](https://github.com/ananthu1703/AgentOS/actions/workflows/tests.yml)
 
-FastAPI backend for AgentOS – Enterprise AI Workforce.
+FastAPI backend for AgentOS – Enterprise AI Workforce. The Next.js frontend is in
+[`frontend/`](frontend/README.md): run the backend, then `cd frontend && npm install && npm run dev`.
 
 ## Setup
 

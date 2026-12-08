@@ -1,0 +1,95 @@
+"use client";
+
+// Sidebar navigation around every signed-in page. Sends signed-out users to /login.
+
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect } from "react";
+
+import type { ToolCall } from "@/lib/api";
+import { useApi, useSession } from "@/lib/session";
+import { cx } from "./ui";
+
+const NAV = [
+  { href: "/", label: "Agent console", icon: "✦" },
+  { href: "/approvals", label: "Approvals", icon: "✓" },
+  { href: "/data", label: "Business data", icon: "▦" },
+  { href: "/audit", label: "Audit log", icon: "≡" },
+];
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const { token, user, organization, signOut, switchOrganization } = useSession();
+  const router = useRouter();
+  const pathname = usePathname();
+  // Polled, so the badge appears as soon as an agent asks for approval.
+  const { data: pending } = useApi<ToolCall[]>("/approvals", { refreshInterval: 3000 });
+
+  useEffect(() => {
+    if (!token) router.replace("/login");
+  }, [token, router]);
+
+  if (!token || !user || !organization) {
+    return <div className="grid min-h-screen place-items-center text-slate-400">Loading…</div>;
+  }
+
+  return (
+    <div className="flex min-h-screen">
+      <aside className="sticky top-0 flex h-screen w-60 shrink-0 flex-col bg-slate-900 text-slate-300">
+        <div className="px-5 py-5">
+          <p className="text-lg font-semibold tracking-tight text-white">
+            Agent<span className="text-indigo-400">OS</span>
+          </p>
+          <p className="text-xs text-slate-500">Enterprise AI Workforce</p>
+        </div>
+        <nav className="flex-1 space-y-1 px-3">
+          {NAV.map((item) => {
+            const active =
+              item.href === "/" ? pathname === "/" || pathname.startsWith("/runs") : pathname.startsWith(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={cx(
+                  "flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition",
+                  active ? "bg-slate-800 text-white" : "hover:bg-slate-800/60 hover:text-white",
+                )}
+              >
+                <span className="w-4 text-center text-slate-500">{item.icon}</span>
+                <span className="flex-1">{item.label}</span>
+                {item.href === "/approvals" && pending && pending.length > 0 && (
+                  <span className="rounded-full bg-amber-400 px-2 text-xs font-semibold text-slate-900">
+                    {pending.length}
+                  </span>
+                )}
+              </Link>
+            );
+          })}
+        </nav>
+        <div className="border-t border-slate-800 p-4 text-sm">
+          {user.organizations.length > 1 ? (
+            <select
+              value={organization.organization_id}
+              onChange={(e) => switchOrganization(e.target.value)}
+              className="mb-2 w-full rounded-md bg-slate-800 px-2 py-1 text-white"
+            >
+              {user.organizations.map((o) => (
+                <option key={o.organization_id} value={o.organization_id}>
+                  {o.organization_name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <p className="font-medium text-white">{organization.organization_name}</p>
+          )}
+          <p className="truncate text-xs text-slate-500">
+            {user.full_name} · {organization.role}
+          </p>
+          <button onClick={signOut} className="mt-2 text-xs text-slate-400 hover:text-white">
+            Sign out
+          </button>
+        </div>
+      </aside>
+      <main className="min-w-0 flex-1 bg-slate-50 px-10 py-8">{children}</main>
+    </div>
+  );
+}
