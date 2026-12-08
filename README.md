@@ -252,6 +252,10 @@ Interactive docs: http://localhost:8000/docs.
 - `POST /api/v1/mcp-servers` (admin) `{"name": "crm", "url": "https://…/mcp", "headers": {...}}`
   connects an MCP server. Its tools become available to the Workflow agent. Headers are
   encrypted with `SECRETS_ENCRYPTION_KEY`, and `GET /api/v1/mcp-servers/{id}/tools` tests the connection.
+- To try it: `uv run python examples/mcp_crm_server.py` starts a small demo CRM on
+  `http://127.0.0.1:8765/mcp` (customer notes and activity logging, matching the demo data).
+  Connect it in Integrations as `crm`, then ask for example *"What do our CRM notes say about
+  Contoso?"*. Needs a real model (`claude` or `groq`): the scripted mode never calls MCP tools.
 
 ### Database changes
 

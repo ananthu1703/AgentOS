@@ -110,7 +110,7 @@ class FakeGroq:
             return httpx.Response(429, headers={"retry-after": "0"}, json={"error": {"message": "slow down"}})
         self.requests.append(body)
         system, *conversation = body["messages"]
-        agent = next(name for name, a in AGENTS.items() if a.system_prompt == system["content"])
+        agent = next(name for name, a in AGENTS.items() if system["content"].startswith(a.system_prompt))
         last = conversation[-1]
 
         if agent == "orchestrator" and last["role"] == "user":

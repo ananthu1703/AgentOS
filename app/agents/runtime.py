@@ -77,12 +77,37 @@ class _RunContext:
     mcp_tools: dict[str, Tool] | None = field(default=None)
 
 
+async def _mcp_tools(ctx: _RunContext) -> dict[str, Tool]:
+    if ctx.mcp_tools is None:
+        ctx.mcp_tools = await load_mcp_tools(ctx.session, ctx.run.organization_id)
+    return ctx.mcp_tools
+
+
 async def _tools_for(ctx: _RunContext, agent: AgentDefinition) -> dict[str, Tool]:
     if not agent.uses_mcp_tools:
         return agent.tools
-    if ctx.mcp_tools is None:
-        ctx.mcp_tools = await load_mcp_tools(ctx.session, ctx.run.organization_id)
-    return {**agent.tools, **ctx.mcp_tools}
+    return {**agent.tools, **await _mcp_tools(ctx)}
+
+
+async def _system_prompt(ctx: _RunContext, agent: AgentDefinition) -> str:
+    """The agent's prompt; the orchestrator's also lists the organization's MCP tools.
+
+    Without that list the orchestrator only knows workflow "uses connected tools",
+    so it can't tell that e.g. "CRM notes" belong to workflow, not data_analyst.
+    """
+    if not agent.can_delegate:
+        return agent.system_prompt
+    connected = await _mcp_tools(ctx)
+    if not connected:
+        return agent.system_prompt
+    lines = "\n".join(
+        f"- {tool.name}: {next(iter(tool.description.splitlines()), '')}" for tool in connected.values()
+    )
+    return (
+        f"{agent.system_prompt}\n\n"
+        "Connected external systems (MCP). Only the workflow agent can use these tools, so "
+        f"delegate anything that needs them to workflow:\n{lines}"
+    )
 
 
 def _tool_definitions(agent: AgentDefinition, tools: dict[str, Tool]) -> list[dict[str, Any]]:
@@ -257,7 +282,7 @@ async def _run_invocation(ctx: _RunContext, inv: AgentInvocation) -> str:
             raise AgentError(f"Agent '{agent.name}' exceeded {max_turns} turns")
 
         response = await ctx.llm.create_message(
-            system=agent.system_prompt,
+            system=await _system_prompt(ctx, agent),
             tools=_tool_definitions(agent, await _tools_for(ctx, agent)),
             messages=inv.messages,
             effort=agent.effort,

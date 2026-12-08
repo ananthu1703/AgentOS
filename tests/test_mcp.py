@@ -167,6 +167,21 @@ def test_workflow_agent_sees_mcp_tools(client: TestClient, admin: Account, llm: 
     assert pending["input"] == {"company": "Contoso"}
 
 
+def test_orchestrator_is_told_which_mcp_tools_exist(client: TestClient, admin: Account, llm: FakeLLM) -> None:
+    add_server(client, admin)
+    run_workflow_with_mcp_call(client, admin, llm, "Contoso")
+
+    orchestrator_prompt = next(system for agent, system in llm.systems if agent == "orchestrator")
+    assert "delegate anything that needs them to workflow" in orchestrator_prompt
+    assert (
+        "- mcp__crm__lookup_account: [External tool from MCP server 'crm'] "
+        "Look up a company's account manager in the CRM."
+    ) in orchestrator_prompt
+    # Specialists keep their own prompt unchanged.
+    workflow_prompt = next(system for agent, system in llm.systems if agent == "workflow")
+    assert "Connected external systems" not in workflow_prompt
+
+
 def test_mcp_tool_runs_after_approval(client: TestClient, admin: Account, llm: FakeLLM) -> None:
     add_server(client, admin)
     run_id = run_workflow_with_mcp_call(client, admin, llm, "Contoso")

@@ -48,6 +48,7 @@ class FakeLLM:
         self._scripts: dict[str, deque[LLMResponse | Exception]] = defaultdict(deque)
         self.calls: list[tuple[str, list[dict[str, Any]]]] = []  # (agent, messages sent)
         self.tools: list[tuple[str, list[dict[str, Any]]]] = []  # (agent, tools offered)
+        self.systems: list[tuple[str, str]] = []  # (agent, system prompt sent)
 
     def script(self, agent: str, *responses: LLMResponse | Exception) -> None:
         self._scripts[agent].extend(responses)
@@ -68,7 +69,8 @@ class FakeLLM:
         effort: Effort,
         max_tokens: int,
     ) -> LLMResponse:
-        agent = next(a.name for a in AGENTS.values() if a.system_prompt == system)
+        agent = next(a.name for a in AGENTS.values() if system.startswith(a.system_prompt))
+        self.systems.append((agent, system))
         self.calls.append((agent, copy.deepcopy(messages)))
         self.tools.append((agent, copy.deepcopy(tools)))
         if not self._scripts[agent]:

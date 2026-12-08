@@ -52,7 +52,8 @@ class ScriptedLLM:
         effort: Effort,
         max_tokens: int,
     ) -> LLMResponse:
-        agent = self._agent_by_prompt[system]
+        # The runtime may append to a prompt (e.g. the orchestrator's MCP tool list).
+        agent = next(name for prompt, name in self._agent_by_prompt.items() if system.startswith(prompt))
         content = _SCRIPTS[agent](messages)
         has_tool_use = any(block["type"] == "tool_use" for block in content)
         return LLMResponse(
