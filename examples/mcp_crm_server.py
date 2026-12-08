@@ -5,14 +5,15 @@ Run it, then connect it in AgentOS under Settings → Integrations:
     uv run python examples/mcp_crm_server.py
     # name: crm   URL: http://127.0.0.1:8765/mcp
 
-The Workflow agent then gets two tools: mcp__crm__get_account_notes and
-mcp__crm__log_activity. Data matches the demo data (POST /api/v1/demo/seed)
+The Workflow agent then gets two tools: mcp__crm__get_account_notes (marked
+read-only) and mcp__crm__log_activity (a write). Data matches the demo data (POST /api/v1/demo/seed)
 and lives in memory: logged activities are lost when the server stops.
 """
 
 from datetime import UTC, datetime
 
 from mcp.server.mcpserver import MCPServer
+from mcp_types import ToolAnnotations
 
 server = MCPServer("Demo CRM")
 
@@ -55,7 +56,8 @@ def _account(company: str) -> dict[str, object] | None:
     return ACCOUNTS.get(key) or next((a for name, a in ACCOUNTS.items() if key in name), None)
 
 
-@server.tool()
+# Marked read-only, so AgentOS can run it without approval if the admin allows that.
+@server.tool(annotations=ToolAnnotations(read_only_hint=True))
 def get_account_notes(company: str) -> str:
     """Read a customer company's CRM record: contact, account manager and notes."""
     account = _account(company)
@@ -67,7 +69,7 @@ def get_account_notes(company: str) -> str:
     return f"Contact: {account['contact']}\nAccount manager: {account['account_manager']}\nNotes:\n{notes}"
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(read_only_hint=False))
 def log_activity(company: str, summary: str) -> str:
     """Log an activity (call, email, meeting) on a customer company's CRM account."""
     account = _account(company)

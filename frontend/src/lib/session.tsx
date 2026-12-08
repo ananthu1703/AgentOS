@@ -18,6 +18,8 @@ const ORG_KEY = "agentos.organization";
 interface Session {
   token: string | null;
   user: CurrentUser | undefined;
+  /** Set when the signed-in user can't be loaded (e.g. the API is down). */
+  userError: unknown;
   organization: Membership | undefined;
   signIn: (token: string) => void;
   signOut: () => void;
@@ -39,7 +41,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     setToken(null);
   }, []);
 
-  const { data: user } = useSWR(token ? ["me", token] : null, () =>
+  // SWR keeps retrying on errors, so the app recovers by itself once the API is back.
+  const { data: user, error: userError } = useSWR(token ? ["me", token] : null, () =>
     api<CurrentUser>("/users/me", { token: token! }).catch((error) => {
       if (error instanceof ApiError && error.status === 401) signOut(); // expired token
       throw error;
@@ -54,6 +57,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     () => ({
       token,
       user,
+      userError,
       organization,
       signIn: (newToken) => {
         localStorage.setItem(TOKEN_KEY, newToken);
@@ -72,7 +76,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           },
         ),
     }),
-    [token, user, organization, signOut],
+    [token, user, userError, organization, signOut],
   );
 
   return <SessionContext value={session}>{children}</SessionContext>;

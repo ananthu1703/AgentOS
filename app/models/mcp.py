@@ -21,5 +21,8 @@ class McpServer(SQLModel, table=True):
     encrypted_headers: str | None = Field(default=None, sa_type=Text)  # type: ignore[call-overload]
     # Tools from external servers can do anything, so they need approval unless an admin opts out.
     require_approval: bool = True
+    # With require_approval: let tools the server marks read-only (MCP readOnlyHint)
+    # run without approval. Off by default: it trusts the server's own labels.
+    auto_approve_read_only: bool = False
     enabled: bool = True
     created_at: datetime = created_at_field()

@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from app.agents.definitions import AGENTS
-from app.agents.llm import LLMConfigurationError
 from app.agents.openai_compat import (
     SOURCES_INSTRUCTION,
     OpenAICompatibleLLM,
@@ -89,10 +88,44 @@ def test_tool_definition_is_translated() -> None:
     }
 
 
-def test_missing_api_key_is_a_clear_error() -> None:
+def run_with(client: TestClient, admin: Account, llm: OpenAICompatibleLLM) -> dict[str, Any]:
+    client.app.state.llm = llm  # type: ignore[attr-defined]
+    response = client.post("/api/v1/runs", json={"request": "Hello"}, headers=admin.headers)
+    return client.get(f"/api/v1/runs/{response.json()['id']}", headers=admin.headers).json()
+
+
+def fake_server(status: int, headers: dict[str, str] | None = None) -> httpx.AsyncClient:
+    def reply(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, headers=headers, json={"error": {"message": "nope"}})
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(reply))
+
+
+def test_missing_api_key_fails_the_run_clearly(client: TestClient, admin: Account) -> None:
+    # The API still starts without a key; the run says what to fix.
     settings = get_settings().model_copy(update={"groq_api_key": None})
-    with pytest.raises(LLMConfigurationError, match="GROQ_API_KEY"):
-        OpenAICompatibleLLM(settings, "groq")
+    run = run_with(client, admin, OpenAICompatibleLLM(settings, "groq"))
+    assert run["status"] == "failed"
+    assert run["error"] == "Groq API key is not configured (set GROQ_API_KEY in .env)"
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "error"),
+    [
+        (401, None, "Groq rejected the API key: check it in .env"),
+        # Retried 8 times first (retry-after is honored), then reported.
+        (429, {"retry-after": "0.001"}, "Groq rate limit reached: wait a minute and try again"),
+        (400, None, "Groq returned an error (400): nope"),
+    ],
+)
+def test_provider_errors_fail_the_run_clearly(
+    client: TestClient, admin: Account, status: int, headers: dict[str, str] | None, error: str
+) -> None:
+    settings = get_settings().model_copy(update={"groq_api_key": SecretStr("test-key")})
+    llm = OpenAICompatibleLLM(settings, "groq", http_client=fake_server(status, headers))
+    run = run_with(client, admin, llm)
+    assert run["status"] == "failed"
+    assert run["error"] == error
 
 
 class FakeGroq:

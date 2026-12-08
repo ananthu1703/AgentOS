@@ -2,11 +2,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Response, status
 
-from app.agents.tools.mcp import tool_name
+from app.agents.tools.mcp import requires_approval, tool_name
 from app.api.deps import AdminContextDep
 from app.db import SessionDep
 from app.models import McpServer
-from app.schemas.mcp import McpServerCreate, McpServerRead, McpToolRead
+from app.schemas.mcp import McpServerCreate, McpServerRead, McpServerUpdate, McpToolRead
 from app.services import mcp_service
 
 router = APIRouter(prefix="/api/v1/mcp-servers", tags=["mcp servers"])
@@ -19,6 +19,7 @@ def _read(server: McpServer) -> McpServerRead:
         url=server.url,
         has_credentials=server.encrypted_headers is not None,
         require_approval=server.require_approval,
+        auto_approve_read_only=server.auto_approve_read_only,
         enabled=server.enabled,
         created_at=server.created_at,
     )
@@ -50,9 +51,24 @@ async def list_server_tools(
             detail=f"Could not connect to MCP server '{server.name}'",
         ) from exc
     return [
-        McpToolRead(name=tool_name(server, t["name"]), remote_name=t["name"], description=t["description"])
+        McpToolRead(
+            name=tool_name(server, t["name"]),
+            remote_name=t["name"],
+            description=t["description"],
+            read_only=t["read_only"],
+            requires_approval=requires_approval(server, t),
+        )
         for t in remote
     ]
+
+
+@router.patch("/{server_id}")
+async def update_server(
+    server_id: UUID, data: McpServerUpdate, ctx: AdminContextDep, session: SessionDep
+) -> McpServerRead:
+    """Change the approval settings of a connected server."""
+    server = await mcp_service.update_server(session, ctx.organization_id, server_id, ctx.user.id, data)
+    return _read(server)
 
 
 @router.delete("/{server_id}", status_code=status.HTTP_204_NO_CONTENT)

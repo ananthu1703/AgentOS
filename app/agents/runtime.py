@@ -38,7 +38,7 @@ from app.agents.definitions import (
     AgentDefinition,
     DelegateInput,
 )
-from app.agents.llm import LLMClient, LLMConfigurationError, compute_cost_usd
+from app.agents.llm import LLMClient, LLMConfigurationError, LLMProviderError, compute_cost_usd
 from app.agents.tools import Tool, ToolContext, ToolError
 from app.agents.tools.mcp import load_mcp_tools
 from app.config import get_settings
@@ -215,7 +215,7 @@ async def _finish_run(
 
 
 def _describe(exc: Exception) -> str:
-    if isinstance(exc, AgentError | LLMConfigurationError):
+    if isinstance(exc, AgentError | LLMConfigurationError | LLMProviderError):
         return str(exc)
     return f"Internal error while running agents ({type(exc).__name__})"
 
@@ -342,6 +342,14 @@ async def _handle_tool_use(
     call = result.first()
     is_new = call is None
     if call is None:
+        # Input that could never be approved (an invalid address, an internal id in
+        # a customer email, a duplicate) goes straight back to the agent to fix.
+        problem = None
+        if tool is not None and tool.requires_approval and tool.check is not None:
+            try:
+                await tool.check(_tool_context(ctx, inv, None), block.get("input") or {})
+            except (ToolError, ValidationError) as exc:
+                problem = str(exc)
         call = ToolCall(
             organization_id=ctx.run.organization_id,
             run_id=ctx.run.id,
@@ -356,6 +364,9 @@ async def _handle_tool_use(
         if tool is None and not is_delegate:
             call.status = ToolCallStatus.FAILED
             call.output = f"Unknown tool '{name}'"
+        elif problem is not None:
+            call.status = ToolCallStatus.FAILED
+            call.output = f"Not sent for approval: {problem}"
         elif call.requires_approval:
             call.status = ToolCallStatus.PENDING_APPROVAL
         ctx.session.add(call)
@@ -387,23 +398,26 @@ async def _handle_tool_use(
             output: str | list[dict[str, Any]] = await _delegate(ctx, inv, block)
         else:
             assert tool is not None
-            tool_ctx = ToolContext(
-                session=ctx.session,
-                engine=ctx.session.bind,  # type: ignore[arg-type]
-                organization_id=ctx.run.organization_id,
-                user_id=ctx.run.created_by_id,
-                run_id=ctx.run.id,
-                agent_name=agent.name,
-                invocation_id=inv.id,
-                approved_by_id=call.decided_by_id,
-            )
-            output = await tool.handler(tool_ctx, call.input)
+            output = await tool.handler(_tool_context(ctx, inv, call.decided_by_id), call.input)
     except (ToolError, ValidationError, AgentError) as exc:
         await _complete_call(ctx, inv, call, str(exc), False)
         return _tool_result(block, str(exc), True)
 
     await _complete_call(ctx, inv, call, output, True)
     return _tool_result(block, output, False)
+
+
+def _tool_context(ctx: _RunContext, inv: AgentInvocation, approved_by_id: UUID | None) -> ToolContext:
+    return ToolContext(
+        session=ctx.session,
+        engine=ctx.session.bind,  # type: ignore[arg-type]
+        organization_id=ctx.run.organization_id,
+        user_id=ctx.run.created_by_id,
+        run_id=ctx.run.id,
+        agent_name=inv.agent_name,
+        invocation_id=inv.id,
+        approved_by_id=approved_by_id,
+    )
 
 
 async def _request_approval(ctx: _RunContext, call: ToolCall, *, is_new: bool) -> None:

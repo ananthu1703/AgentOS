@@ -24,6 +24,8 @@ STATEMENT_TIMEOUT = "5s"
 
 SCHEMA_DESCRIPTION = """\
 Tables you can query (PostgreSQL). Rows are already limited to the user's organization.
+Every `id` is an internal uuid: never show it to customers. People know invoices by their
+`number` (e.g. INV-1001) and customers by company and contact name.
 
 customers(id uuid, name text, email text, company text, created_at timestamptz)
 invoices(id uuid, customer_id uuid -> customers.id, number text, amount numeric(12,2),

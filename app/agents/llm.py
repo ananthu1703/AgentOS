@@ -4,11 +4,13 @@ The rest of the app talks to `LLMClient` and gets back plain dicts, never SDK
 objects. That keeps SDK details in one file and lets tests swap in a fake.
 """
 
+import re
 import time
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal, Protocol
 
+import anthropic
 from anthropic import AsyncAnthropic
 from anthropic.types.beta import BetaMessage
 
@@ -32,7 +34,25 @@ class LLMResponse:
 
 
 class LLMConfigurationError(Exception):
-    """Claude can't be called at all (e.g. no API key). The message is safe to show users."""
+    """The model can't be called at all (e.g. no API key). The message is safe to show users."""
+
+
+class LLMProviderError(Exception):
+    """The model provider refused or failed a request. The message is safe to show users."""
+
+
+def describe_provider_error(provider: str, exc: Exception, sdk: Any) -> LLMProviderError | None:
+    """A readable error for the SDK exceptions both the Anthropic and OpenAI SDKs raise."""
+    if isinstance(exc, sdk.AuthenticationError | sdk.PermissionDeniedError):
+        return LLMProviderError(f"{provider} rejected the API key: check it in .env")
+    if isinstance(exc, sdk.RateLimitError):
+        return LLMProviderError(f"{provider} rate limit reached: wait a minute and try again")
+    if isinstance(exc, sdk.APITimeoutError | sdk.APIConnectionError):
+        return LLMProviderError(f"Could not reach {provider}: check the network and try again")
+    if isinstance(exc, sdk.APIStatusError):
+        message = re.sub(r"^Error code: \d+ - ", "", getattr(exc, "message", "") or str(exc))
+        return LLMProviderError(f"{provider} returned an error ({exc.status_code}): {message[:300]}")
+    return None
 
 
 class LLMClient(Protocol):
@@ -82,6 +102,11 @@ class AnthropicLLM:
                     "Claude API credentials are not configured (set ANTHROPIC_API_KEY)"
                 ) from exc
             raise
+        except anthropic.APIError as exc:
+            readable = describe_provider_error("Claude", exc, anthropic)
+            if readable is None:
+                raise
+            raise readable from exc
         latency_ms = int((time.perf_counter() - started) * 1000)
         usage = response.usage
         return LLMResponse(

@@ -41,6 +41,10 @@ class Tool:
     # Strict mode guarantees Claude's input matches the schema. Only for schemas we
     # control: external (MCP) schemas may use features strict mode doesn't support.
     strict: bool = True
+    # Runs before a human is asked to approve. Raises ToolError (or ValidationError)
+    # for input that could never be right, so the agent fixes it instead of a
+    # reviewer having to reject it.
+    check: Callable[[ToolContext, dict[str, Any]], Awaitable[None]] | None = None
 
     def to_api(self) -> dict[str, Any]:
         """Tool definition in the Claude API format."""
@@ -66,11 +70,21 @@ def pydantic_tool[M: BaseModel](
     input_model: type[M],
     handler: Callable[[ToolContext, M], Awaitable[ToolOutput]],
     requires_approval: bool = False,
+    precheck: Callable[[ToolContext, M], Awaitable[None]] | None = None,
 ) -> Tool:
-    """Build a tool whose input schema and validation come from a Pydantic model."""
+    """Build a tool whose input schema and validation come from a Pydantic model.
+
+    The input is validated (and `precheck` run) before approval is requested,
+    and validated again when the tool runs.
+    """
 
     async def run(ctx: ToolContext, raw: dict[str, Any]) -> ToolOutput:
         return await handler(ctx, input_model.model_validate(raw))
+
+    async def check(ctx: ToolContext, raw: dict[str, Any]) -> None:
+        data = input_model.model_validate(raw)
+        if precheck is not None:
+            await precheck(ctx, data)
 
     return Tool(
         name=name,
@@ -78,6 +92,7 @@ def pydantic_tool[M: BaseModel](
         input_schema=input_model.model_json_schema(),
         handler=run,
         requires_approval=requires_approval,
+        check=check,
     )
 
 

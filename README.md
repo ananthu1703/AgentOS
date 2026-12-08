@@ -92,6 +92,12 @@ stateDiagram-v2
   (sending an email, updating a ticket, MCP tools) are marked as needing approval in code.
   The runtime turns those calls into pending approvals instead of running them. Only users
   with the `approver` or `admin` role can decide. Reading data never needs approval.
+- **Reviewers only see actions that could be right.** Before asking a human, each action is
+  checked in code: valid address, the ticket exists in this organization, no internal ids
+  in a customer email, no duplicate email in the same run. A failed check goes back to the
+  agent to fix, so approvers aren't asked to reject obvious mistakes.
+- **Clear failures.** A missing key, a rejected key, a rate limit or an unreachable provider
+  fails the run with a message that says what to fix, and the UI says so when the API is down.
 - **Runs pause and resume from the database.** Each agent conversation and each tool call
   is a row, committed before the next step. Resuming means re-entering the same loop:
   finished tool calls reuse their stored result and are never run twice. Delegation is just
@@ -252,6 +258,9 @@ Interactive docs: http://localhost:8000/docs.
 - `POST /api/v1/mcp-servers` (admin) `{"name": "crm", "url": "https://…/mcp", "headers": {...}}`
   connects an MCP server. Its tools become available to the Workflow agent. Headers are
   encrypted with `SECRETS_ENCRYPTION_KEY`, and `GET /api/v1/mcp-servers/{id}/tools` tests the connection.
+- Every MCP call needs approval by default. `PATCH /api/v1/mcp-servers/{id}`
+  `{"auto_approve_read_only": true}` lets tools the server marks read-only (MCP `readOnlyHint`)
+  run without approval, while writes still wait. It trusts the server's labels, so it's off by default.
 - To try it: `uv run python examples/mcp_crm_server.py` starts a small demo CRM on
   `http://127.0.0.1:8765/mcp` (customer notes and activity logging, matching the demo data).
   Connect it in Integrations as `crm`, then ask for example *"What do our CRM notes say about

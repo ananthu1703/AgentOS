@@ -219,10 +219,11 @@ def test_workflow_cannot_touch_other_orgs_ticket(
     )
 
     run(client, other)
-    approve_all(client, other)
 
+    # Caught before approval: nobody is asked to approve a change that can't happen.
+    assert client.get("/api/v1/approvals", headers=other.headers).json() == []
     tool_result = llm.calls_for("workflow")[1][-1]["content"][0]
-    assert tool_result["content"] == "Ticket not found"
+    assert tool_result["content"] == "Not sent for approval: Ticket not found"
 
 
 # --- Demo data & business endpoints ------------------------------------------------
@@ -239,3 +240,57 @@ def test_seed_demo_data_once(client: TestClient, admin: Account) -> None:
     assert len(client.get("/api/v1/documents", headers=admin.headers).json()) == 3
     open_tickets = client.get("/api/v1/support-tickets", params={"status": "open"}, headers=admin.headers)
     assert len(open_tickets.json()) == 5
+
+
+# --- Checks before approval --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("email", "problem"),
+    [
+        (
+            {"to": "priya@northwind.example.com", "subject": "Invoice 53187ae0-ce93-4132-9beb-d351be4856a0",
+             "body": "Please pay."},
+            "Customer emails must not contain internal ids (uuids)",
+        ),
+        ({"to": "not-an-address", "subject": "Hi", "body": "Hello"}, "'not-an-address' is not a valid email address"),
+        ({"to": "priya@northwind.example.com", "subject": " ", "body": "Hello"}, "Subject and body must not be empty"),
+    ],
+)
+def test_bad_emails_go_back_to_the_agent_not_to_a_reviewer(
+    client: TestClient, seeded: Account, llm: FakeLLM, email: dict[str, str], problem: str
+) -> None:
+    llm.script("orchestrator", delegate("o1", "workflow", "remind"), text("Done."))
+    llm.script("workflow", tool_use("w1", "send_email", email), text("Could not send."))
+
+    assert run(client, seeded)["status"] == "completed"
+
+    assert client.get("/api/v1/approvals", headers=seeded.headers).json() == []
+    tool_result = llm.calls_for("workflow")[1][-1]["content"][0]
+    assert tool_result["is_error"] is True
+    assert tool_result["content"].startswith(f"Not sent for approval: {problem}")
+
+
+def test_duplicate_email_in_one_run_is_refused(client: TestClient, seeded: Account, llm: FakeLLM) -> None:
+    email = {"to": "priya@northwind.example.com", "subject": "Final notice: INV-1001", "body": "Please pay."}
+    llm.script("orchestrator", delegate("o1", "workflow", "remind"), text("Done."))
+    llm.script(
+        "workflow",
+        _response(
+            [
+                {"type": "tool_use", "id": "w1", "name": "send_email", "input": email},
+                {"type": "tool_use", "id": "w2", "name": "send_email", "input": {**email, "to": "PRIYA@northwind.example.com"}},
+            ],
+            "tool_use",
+        ),
+        text("Sent one."),
+    )
+
+    run(client, seeded)
+
+    [pending] = client.get("/api/v1/approvals", headers=seeded.headers).json()
+    assert pending["input"] == email  # only the first one reaches a reviewer
+    approve_all(client, seeded)
+    duplicate = llm.calls_for("workflow")[1][-1]["content"][1]
+    assert duplicate["content"].startswith("Not sent for approval: An email to PRIYA@northwind.example.com")
+    assert "already proposed in this run" in duplicate["content"]

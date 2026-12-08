@@ -21,7 +21,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app import crypto
 from app.db import is_unique_violation
 from app.models import ActorType, McpServer
-from app.schemas.mcp import McpServerCreate
+from app.schemas.mcp import McpServerCreate, McpServerUpdate
 from app.services import audit_service
 from app.services.errors import ConflictError, NotFoundError
 
@@ -55,6 +55,7 @@ async def create_server(
         url=str(data.url),
         encrypted_headers=crypto.encrypt(json.dumps(data.headers)) if data.headers else None,
         require_approval=data.require_approval,
+        auto_approve_read_only=data.auto_approve_read_only,
     )
     session.add(server)
     audit_service.record_event(
@@ -71,6 +72,7 @@ async def create_server(
             "url": server.url,
             "header_names": sorted(data.headers or {}),
             "require_approval": server.require_approval,
+            "auto_approve_read_only": server.auto_approve_read_only,
         },
     )
     try:
@@ -105,6 +107,29 @@ async def get_server(session: AsyncSession, organization_id: UUID, server_id: UU
     return server
 
 
+async def update_server(
+    session: AsyncSession, organization_id: UUID, server_id: UUID, actor_id: UUID, data: McpServerUpdate
+) -> McpServer:
+    """Change a server's approval settings (audited: they decide what runs unreviewed)."""
+    server = await get_server(session, organization_id, server_id)
+    changes = data.model_dump(exclude_none=True)
+    for field, value in changes.items():
+        setattr(server, field, value)
+    session.add(server)
+    audit_service.record_event(
+        session,
+        organization_id=organization_id,
+        actor_type=ActorType.USER,
+        actor_id=actor_id,
+        action="mcp_server.updated",
+        resource_type="mcp_server",
+        resource_id=server.id,
+        details={"name": server.name, **changes},
+    )
+    await session.commit()
+    return server
+
+
 async def delete_server(
     session: AsyncSession, organization_id: UUID, server_id: UUID, actor_id: UUID
 ) -> None:
@@ -124,7 +149,7 @@ async def delete_server(
 
 
 async def list_remote_tools(server: McpServer) -> list[dict[str, Any]]:
-    """Ask the server which tools it offers: [{name, description, input_schema}]."""
+    """Ask the server which tools it offers: [{name, description, input_schema, read_only}]."""
     async with open_client(server) as client:
         result = await client.list_tools()
         tools = list(result.tools)
@@ -136,6 +161,7 @@ async def list_remote_tools(server: McpServer) -> list[dict[str, Any]]:
             "name": tool.name,
             "description": tool.description or tool.title or tool.name,
             "input_schema": tool.input_schema,
+            "read_only": bool(tool.annotations and tool.annotations.read_only_hint),
         }
         for tool in tools
     ]

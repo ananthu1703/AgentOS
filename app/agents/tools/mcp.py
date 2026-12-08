@@ -19,6 +19,12 @@ def tool_name(server: McpServer, remote_name: str) -> str:
     return f"mcp__{server.name}__{remote_name}"
 
 
+def requires_approval(server: McpServer, remote: dict[str, Any]) -> bool:
+    if not server.require_approval:
+        return False
+    return not (server.auto_approve_read_only and remote.get("read_only", False))
+
+
 def build_tool(server: McpServer, remote: dict[str, Any]) -> Tool | None:
     name = tool_name(server, remote["name"])
     if not _VALID_TOOL_NAME.match(name):
@@ -40,7 +46,7 @@ def build_tool(server: McpServer, remote: dict[str, Any]) -> Tool | None:
         description=f"[External tool from MCP server '{server.name}'] {remote['description']}",
         input_schema=remote["input_schema"] or {"type": "object", "properties": {}},
         handler=handler,
-        requires_approval=server.require_approval,
+        requires_approval=requires_approval(server, remote),
         strict=False,  # the schema comes from a third party
     )
 

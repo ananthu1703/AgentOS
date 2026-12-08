@@ -2,7 +2,7 @@
 
 import { Badge, Card, Empty, ErrorNote, PageHeader, formatTime } from "@/components/ui";
 import type { AuditEvent } from "@/lib/api";
-import { useApi } from "@/lib/session";
+import { useApi, useSession } from "@/lib/session";
 
 const ACTOR_STYLE: Record<string, string> = { user: "user", agent: "running", system: "queued" };
 
@@ -15,16 +15,30 @@ function summary(event: AuditEvent): string {
 }
 
 export default function AuditPage() {
-  const { data: events, error } = useApi<AuditEvent[]>("/audit-events?limit=100", {
+  const { organization } = useSession();
+  const isAdmin = organization?.role === "admin";
+  const { data: events, error } = useApi<AuditEvent[]>(isAdmin ? "/audit-events?limit=100" : null, {
     refreshInterval: 5000,
   });
 
+  const header = (
+    <PageHeader
+      title="Audit log"
+      description="Every action by people and agents, recorded in the same database transaction as the change itself."
+    />
+  );
+  if (!isAdmin) {
+    return (
+      <div className="mx-auto max-w-4xl">
+        {header}
+        <Card><Empty>Only admins can see the audit log.</Empty></Card>
+      </div>
+    );
+  }
+
   return (
     <div className="mx-auto max-w-4xl">
-      <PageHeader
-        title="Audit log"
-        description="Every action by people and agents, recorded in the same database transaction as the change itself."
-      />
+      {header}
       <ErrorNote error={error} />
       <Card>
         {events?.length === 0 && <Empty>No events yet.</Empty>}

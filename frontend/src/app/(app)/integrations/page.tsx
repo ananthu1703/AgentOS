@@ -41,6 +41,7 @@ export default function IntegrationsPage() {
 
 function ServerRow({ server, onRemoved }: { server: McpServer; onRemoved: () => void }) {
   const { request } = useSession();
+  const { mutate } = useApi<McpServer[]>("/mcp-servers");
   const [tools, setTools] = useState<McpTool[] | null>(null);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -55,6 +56,17 @@ function ServerRow({ server, onRemoved }: { server: McpServer; onRemoved: () => 
       setError(e);
     } finally {
       setTesting(false);
+    }
+  }
+
+  async function updateApproval(change: Partial<Pick<McpServer, "require_approval" | "auto_approve_read_only">>) {
+    setError(null);
+    try {
+      await request(`/mcp-servers/${server.id}`, { method: "PATCH", json: change });
+      await mutate();
+      if (tools) await test(); // refresh which tools need approval
+    } catch (e) {
+      setError(e);
     }
   }
 
@@ -73,10 +85,12 @@ function ServerRow({ server, onRemoved }: { server: McpServer; onRemoved: () => 
       <div className="flex flex-wrap items-center gap-3">
         <span className="font-mono text-sm font-semibold text-slate-900">{server.name}</span>
         <span className="truncate text-sm text-slate-500">{server.url}</span>
-        {server.require_approval ? (
-          <Badge value="pending_approval" label="actions need approval" />
-        ) : (
+        {!server.require_approval ? (
           <Badge value="high" label="runs without approval" />
+        ) : server.auto_approve_read_only ? (
+          <Badge value="pending_approval" label="writes need approval" />
+        ) : (
+          <Badge value="pending_approval" label="every call needs approval" />
         )}
         {server.has_credentials && <Badge value="queued" label="credentials stored (encrypted)" />}
         <span className="ml-auto flex gap-2">
@@ -86,6 +100,25 @@ function ServerRow({ server, onRemoved }: { server: McpServer; onRemoved: () => 
           <Button variant="danger" onClick={remove}>Remove</Button>
         </span>
       </div>
+      <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-slate-700">
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={server.require_approval}
+            onChange={(e) => updateApproval({ require_approval: e.target.checked })}
+          />
+          Calls need human approval
+        </label>
+        <label className={`flex items-center gap-2 ${server.require_approval ? "" : "opacity-50"}`}>
+          <input
+            type="checkbox"
+            checked={server.auto_approve_read_only}
+            disabled={!server.require_approval}
+            onChange={(e) => updateApproval({ auto_approve_read_only: e.target.checked })}
+          />
+          Except tools the server marks read-only
+        </label>
+      </div>
       <p className="text-xs text-slate-400">Added {formatTime(server.created_at)}</p>
       <ErrorNote error={error} />
       {tools && (
@@ -93,11 +126,17 @@ function ServerRow({ server, onRemoved }: { server: McpServer; onRemoved: () => 
           <p className="text-sm font-medium text-emerald-800">
             Connected · {tools.length} {tools.length === 1 ? "tool" : "tools"} available to the Workflow agent
           </p>
-          <ul className="mt-2 space-y-1 text-sm">
+          <ul className="mt-2 space-y-1.5 text-sm">
             {tools.map((tool) => (
-              <li key={tool.name}>
+              <li key={tool.name} className="flex flex-wrap items-center gap-2">
                 <code className="text-slate-900">{tool.name}</code>
-                {tool.description && <span className="text-slate-500"> · {tool.description}</span>}
+                {tool.read_only && <Badge value="queued" label="read-only" />}
+                {tool.requires_approval ? (
+                  <Badge value="pending_approval" label="needs approval" />
+                ) : (
+                  <Badge value="completed" label="runs without approval" />
+                )}
+                {tool.description && <span className="text-slate-500">{tool.description}</span>}
               </li>
             ))}
           </ul>
@@ -114,6 +153,7 @@ function AddServer({ onAdded }: { onAdded: () => void }) {
   const [headerName, setHeaderName] = useState("Authorization");
   const [headerValue, setHeaderValue] = useState("");
   const [requireApproval, setRequireApproval] = useState(true);
+  const [autoApproveReadOnly, setAutoApproveReadOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
@@ -129,12 +169,14 @@ function AddServer({ onAdded }: { onAdded: () => void }) {
           url,
           headers: headerName.trim() && headerValue ? { [headerName.trim()]: headerValue } : null,
           require_approval: requireApproval,
+          auto_approve_read_only: requireApproval && autoApproveReadOnly,
         },
       });
       setName("");
       setUrl("");
       setHeaderValue("");
       setRequireApproval(true);
+      setAutoApproveReadOnly(false);
       onAdded();
     } catch (e) {
       setError(e);
@@ -194,18 +236,36 @@ function AddServer({ onAdded }: { onAdded: () => void }) {
           <p className="w-full text-xs text-slate-500">Encrypted in the database and never shown again.</p>
         </div>
         <span className="text-sm text-slate-600">Approval</span>
-        <label className="flex items-start gap-2 text-sm text-slate-700">
-          <input
-            type="checkbox"
-            checked={requireApproval}
-            onChange={(e) => setRequireApproval(e.target.checked)}
-            className="mt-0.5"
-          />
-          <span>
-            Every call to this server&apos;s tools needs human approval
-            <span className="block text-xs text-slate-500">Turn off only for read-only servers you trust.</span>
-          </span>
-        </label>
+        <div className="space-y-2">
+          <label className="flex items-start gap-2 text-sm text-slate-700">
+            <input
+              type="checkbox"
+              checked={requireApproval}
+              onChange={(e) => setRequireApproval(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span>
+              Calls to this server&apos;s tools need human approval
+              <span className="block text-xs text-slate-500">Turn off only for read-only servers you trust.</span>
+            </span>
+          </label>
+          <label className={`flex items-start gap-2 text-sm text-slate-700 ${requireApproval ? "" : "opacity-50"}`}>
+            <input
+              type="checkbox"
+              checked={autoApproveReadOnly}
+              disabled={!requireApproval}
+              onChange={(e) => setAutoApproveReadOnly(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span>
+              Except tools the server marks read-only
+              <span className="block text-xs text-slate-500">
+                Lookups run straight away; anything that changes data still waits for you. This trusts the
+                server&apos;s labels.
+              </span>
+            </span>
+          </label>
+        </div>
         <div className="sm:col-start-2">
           <Button type="submit" disabled={busy}>{busy ? "Connecting…" : "Connect server"}</Button>
         </div>

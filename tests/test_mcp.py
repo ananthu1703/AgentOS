@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mcp import Client
 from mcp.server.mcpserver import MCPServer
+from mcp_types import ToolAnnotations
 from mcp.server.mcpserver.exceptions import ToolError as McpToolError
 
 from app.services import mcp_service
@@ -21,7 +22,7 @@ SERVERS_URL = "/api/v1/mcp-servers"
 crm = MCPServer("crm")
 
 
-@crm.tool()
+@crm.tool(annotations=ToolAnnotations(read_only_hint=True))
 def lookup_account(company: str) -> str:
     """Look up a company's account manager in the CRM."""
     if company == "Unknown":
@@ -120,6 +121,8 @@ def test_list_remote_tools(client: TestClient, admin: Account) -> None:
         "name": "mcp__crm__lookup_account",
         "remote_name": "lookup_account",
         "description": "Look up a company's account manager in the CRM.",
+        "read_only": True,
+        "requires_approval": True,
     }]
 
 
@@ -239,3 +242,39 @@ def test_other_orgs_do_not_get_my_mcp_tools(
     assert in_process_mcp == []  # Globex never connected to Acme's server
     tool_result = llm.calls_for("workflow")[1][-1]["content"][0]
     assert tool_result["is_error"] is True
+
+
+def test_read_only_tools_can_skip_approval(client: TestClient, admin: Account, llm: FakeLLM) -> None:
+    server = add_server(client, admin)
+    tools = client.get(f"{SERVERS_URL}/{server['id']}/tools", headers=admin.headers).json()
+    assert tools[0]["read_only"] is True and tools[0]["requires_approval"] is True  # off by default
+
+    response = client.patch(
+        f"{SERVERS_URL}/{server['id']}", json={"auto_approve_read_only": True}, headers=admin.headers
+    )
+    assert response.json()["auto_approve_read_only"] is True
+    tools = client.get(f"{SERVERS_URL}/{server['id']}/tools", headers=admin.headers).json()
+    assert tools[0]["requires_approval"] is False
+
+    run_id = run_workflow_with_mcp_call(client, admin, llm, "Contoso")
+
+    # The read-only tool ran straight away: nothing waited for a reviewer.
+    assert client.get("/api/v1/approvals", headers=admin.headers).json() == []
+    run = client.get(f"/api/v1/runs/{run_id}", headers=admin.headers).json()
+    assert run["status"] == "completed"
+    assert run["tool_calls"][-1]["output"] == "Contoso: account manager is Dana Wu"
+    [updated] = client.get(
+        "/api/v1/audit-events", params={"action": "mcp_server.updated"}, headers=admin.headers
+    ).json()
+    assert updated["details"] == {"name": "crm", "auto_approve_read_only": True}
+
+
+def test_only_admins_change_approval_settings(
+    client: TestClient, admin: Account, make_account: Any
+) -> None:
+    server = add_server(client, admin)
+    member = make_account("member@acme.example.com", "Other")
+    client.post("/api/v1/members", json={"email": member.email, "role": "approver"}, headers=admin.headers)
+    headers = {**member.headers, "X-Organization-ID": admin.org_id}
+    response = client.patch(f"{SERVERS_URL}/{server['id']}", json={"require_approval": False}, headers=headers)
+    assert response.status_code == 403

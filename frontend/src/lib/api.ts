@@ -132,6 +132,7 @@ export interface McpServer {
   url: string;
   has_credentials: boolean;
   require_approval: boolean;
+  auto_approve_read_only: boolean;
   enabled: boolean;
   created_at: string;
 }
@@ -140,6 +141,8 @@ export interface McpTool {
   name: string;
   remote_name: string;
   description: string;
+  read_only: boolean;
+  requires_approval: boolean;
 }
 
 export interface Evaluation {
@@ -266,6 +269,10 @@ async function errorMessage(response: Response): Promise<string> {
     if (Array.isArray(detail)) return detail.map((d) => d.msg).join("; ");
   } catch {
     // not JSON
+  }
+  if (response.status >= 500) {
+    // The Next.js proxy answers like this when the FastAPI backend isn't running.
+    return `The AgentOS API is not responding (${response.status}). Is the backend running?`;
   }
   return `Request failed (${response.status})`;
 }

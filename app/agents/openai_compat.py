@@ -18,10 +18,11 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+import openai
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletion
 
-from app.agents.llm import Effort, LLMConfigurationError, LLMResponse
+from app.agents.llm import Effort, LLMConfigurationError, LLMResponse, describe_provider_error
 from app.config import Settings
 
 
@@ -64,22 +65,31 @@ SOURCES_INSTRUCTION = (
 class OpenAICompatibleLLM:
     def __init__(self, settings: Settings, provider: str, *, http_client: Any = None) -> None:
         self._provider = PROVIDERS[provider]
-        key = getattr(settings, self._provider.key_setting)
-        if key is None or not key.get_secret_value():
-            raise LLMConfigurationError(
-                f"{self._provider.name} API key is not configured "
-                f"(set {self._provider.key_setting.upper()} in .env)"
-            )
+        self._settings = settings
         self._model: str = getattr(settings, self._provider.model_setting)
-        self._client = AsyncOpenAI(
-            api_key=key.get_secret_value(),
-            base_url=self._provider.base_url,
-            # Free tiers rate-limit hard; the SDK waits as long as the server's
-            # retry-after header says (up to 2 minutes) before each retry.
-            max_retries=8,
-            timeout=120,
-            http_client=http_client,
-        )
+        self._http_client = http_client
+        self._client: AsyncOpenAI | None = None
+
+    def _get_client(self) -> AsyncOpenAI:
+        # Created on first use, so the API can start (and say what's wrong in the
+        # run) without a key, like the Claude client.
+        if self._client is None:
+            key = getattr(self._settings, self._provider.key_setting)
+            if key is None or not key.get_secret_value():
+                raise LLMConfigurationError(
+                    f"{self._provider.name} API key is not configured "
+                    f"(set {self._provider.key_setting.upper()} in .env)"
+                )
+            self._client = AsyncOpenAI(
+                api_key=key.get_secret_value(),
+                base_url=self._provider.base_url,
+                # Free tiers rate-limit hard; the SDK waits as long as the server's
+                # retry-after header says (up to 2 minutes) before each retry.
+                max_retries=8,
+                timeout=120,
+                http_client=self._http_client,
+            )
+        return self._client
 
     async def create_message(
         self,
@@ -90,13 +100,20 @@ class OpenAICompatibleLLM:
         effort: Effort,
         max_tokens: int,
     ) -> LLMResponse:
+        client = self._get_client()
         started = time.perf_counter()
-        response = await self._client.chat.completions.create(
-            model=self._model,
-            messages=[{"role": "system", "content": system}, *to_openai_messages(messages)],  # type: ignore[list-item]
-            tools=[to_openai_tool(t) for t in tools] or None,  # type: ignore[arg-type]
-            max_tokens=min(max_tokens, self._provider.max_output_tokens),
-        )
+        try:
+            response = await client.chat.completions.create(
+                model=self._model,
+                messages=[{"role": "system", "content": system}, *to_openai_messages(messages)],  # type: ignore[list-item]
+                tools=[to_openai_tool(t) for t in tools] or None,  # type: ignore[arg-type]
+                max_tokens=min(max_tokens, self._provider.max_output_tokens),
+            )
+        except openai.APIError as exc:
+            readable = describe_provider_error(self._provider.name, exc, openai)
+            if readable is None:
+                raise
+            raise readable from exc
         return from_openai_response(response, int((time.perf_counter() - started) * 1000))
 
 

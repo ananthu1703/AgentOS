@@ -138,7 +138,7 @@ def _orchestrator_prompt() -> str:
         "- You cannot access company data or take actions yourself; specialists do.\n"
         "- Split multi-step requests into steps, and pass results from one specialist to "
         "the next. Example: for follow-ups on overdue invoices, ask data_analyst for the "
-        "overdue invoices with customer names and emails, optionally ask research for the "
+        "overdue invoices with invoice numbers, customer names and emails, optionally ask research for the "
         "company's collection policy, then give workflow the exact recipients, amounts and "
         "policy points to write and send the emails.\n"
         "  For a support SLA check: ask research for the SLA's escalation rules, "

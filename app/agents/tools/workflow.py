@@ -1,12 +1,21 @@
+import re
 from typing import Literal
 from uuid import UUID
 
 from email_validator import EmailNotValidError, validate_email
 from pydantic import Field
-from sqlmodel import select
+from sqlmodel import col, select
 
 from app.agents.tools.base import StrictInput, ToolContext, ToolError, ToolOutput, pydantic_tool, to_json
-from app.models import ActorType, OutboxEmail, SupportTicket, TicketPriority, TicketStatus
+from app.models import (
+    ActorType,
+    OutboxEmail,
+    SupportTicket,
+    TicketPriority,
+    TicketStatus,
+    ToolCall,
+    ToolCallStatus,
+)
 from app.services import audit_service
 
 
@@ -24,11 +33,45 @@ class SendEmailInput(StrictInput):
     body: str = Field(description="Plain-text email body, complete and ready to send.")
 
 
-async def _send_email(ctx: ToolContext, data: SendEmailInput) -> ToolOutput:
+_UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE)
+
+
+def _valid_address(address: str) -> str:
     try:
-        to = validate_email(data.to, check_deliverability=False).normalized
+        return str(validate_email(address, check_deliverability=False).normalized)
     except EmailNotValidError as exc:
-        raise ToolError(f"'{data.to}' is not a valid email address") from exc
+        raise ToolError(f"'{address}' is not a valid email address") from exc
+
+
+async def _check_email(ctx: ToolContext, data: SendEmailInput) -> None:
+    """Before a human sees it: problems a reviewer would always reject."""
+    to = _valid_address(data.to)
+    if not data.subject.strip() or not data.body.strip():
+        raise ToolError("Subject and body must not be empty")
+    if _UUID.search(f"{data.subject} {data.body}"):
+        raise ToolError(
+            "Customer emails must not contain internal ids (uuids). Refer to invoices by "
+            "their number (e.g. INV-1001) and to people by name."
+        )
+    earlier = (
+        await ctx.session.exec(
+            select(ToolCall.input).where(
+                ToolCall.run_id == ctx.run_id,
+                ToolCall.tool_name == "send_email",
+                col(ToolCall.status).not_in([ToolCallStatus.FAILED, ToolCallStatus.REJECTED]),
+            )
+        )
+    ).all()
+    for email in earlier:
+        if email.get("to", "").strip().lower() == to.lower() and email.get("subject", "").strip() == data.subject.strip():
+            raise ToolError(
+                f"An email to {to} with this subject was already proposed in this run. "
+                "Send each email only once."
+            )
+
+
+async def _send_email(ctx: ToolContext, data: SendEmailInput) -> ToolOutput:
+    to = _valid_address(data.to)
     if not data.subject.strip() or not data.body.strip():
         raise ToolError("Subject and body must not be empty")
 
@@ -64,6 +107,7 @@ SEND_EMAIL = pydantic_tool(
     input_model=SendEmailInput,
     handler=_send_email,
     requires_approval=True,
+    precheck=_check_email,
 )
 
 
@@ -74,11 +118,11 @@ class UpdateTicketInput(StrictInput):
     note: str = Field(description="Internal note to append to the ticket. Empty string for none.")
 
 
-async def _update_ticket(ctx: ToolContext, data: UpdateTicketInput) -> ToolOutput:
+async def _find_ticket(ctx: ToolContext, data: UpdateTicketInput) -> SupportTicket:
     try:
         ticket_id = UUID(data.ticket_id)
     except ValueError as exc:
-        raise ToolError("ticket_id must be a uuid") from exc
+        raise ToolError("ticket_id must be the ticket's uuid") from exc
     ticket = (
         await ctx.session.exec(
             select(SupportTicket).where(
@@ -89,6 +133,17 @@ async def _update_ticket(ctx: ToolContext, data: UpdateTicketInput) -> ToolOutpu
     ).first()
     if ticket is None:
         raise ToolError("Ticket not found")
+    return ticket
+
+
+async def _check_ticket_update(ctx: ToolContext, data: UpdateTicketInput) -> None:
+    await _find_ticket(ctx, data)
+    if data.status == "unchanged" and data.priority == "unchanged" and not data.note.strip():
+        raise ToolError("Nothing to change: set a status, a priority or a note")
+
+
+async def _update_ticket(ctx: ToolContext, data: UpdateTicketInput) -> ToolOutput:
+    ticket = await _find_ticket(ctx, data)
 
     changes: dict[str, str] = {}
     if data.status != "unchanged" and data.status != ticket.status:
@@ -127,4 +182,5 @@ UPDATE_TICKET = pydantic_tool(
     input_model=UpdateTicketInput,
     handler=_update_ticket,
     requires_approval=True,
+    precheck=_check_ticket_update,
 )

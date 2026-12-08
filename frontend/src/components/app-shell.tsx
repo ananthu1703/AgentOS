@@ -16,16 +16,16 @@ const NAV = [
   { href: "/data", label: "Business data", icon: "▦" },
   { href: "/monitoring", label: "Monitoring", icon: "◔" },
   { href: "/evaluations", label: "Evaluations", icon: "◎" },
-  { href: "/audit", label: "Audit log", icon: "≡" },
+  { href: "/audit", label: "Audit log", icon: "≡", adminOnly: true },
 ];
 
 const SETTINGS = [
   { href: "/team", label: "Team", icon: "☺" },
-  { href: "/integrations", label: "Integrations", icon: "⇄" },
+  { href: "/integrations", label: "Integrations", icon: "⇄", adminOnly: true },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { token, user, organization, signOut, switchOrganization } = useSession();
+  const { token, user, userError, organization, signOut, switchOrganization } = useSession();
   const router = useRouter();
   const pathname = usePathname();
   // Polled, so the badge appears as soon as an agent asks for approval.
@@ -35,6 +35,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (!token) router.replace("/login");
   }, [token, router]);
 
+  if (token && !user && userError) {
+    return (
+      <div className="grid min-h-screen place-items-center bg-slate-50 px-6">
+        <div className="max-w-md rounded-xl border border-slate-200 bg-white p-6 text-center shadow-sm">
+          <p className="font-medium text-slate-900">Can&apos;t load your account</p>
+          <p className="mt-2 text-sm text-slate-600">
+            {userError instanceof Error ? userError.message : String(userError)}
+          </p>
+          <p className="mt-3 text-xs text-slate-400">This page retries by itself and continues once the API is back.</p>
+          <button onClick={signOut} className="mt-4 text-sm text-indigo-600 hover:underline">
+            Sign out
+          </button>
+        </div>
+      </div>
+    );
+  }
   if (!token || !user || !organization) {
     return <div className="grid min-h-screen place-items-center text-slate-400">Loading…</div>;
   }
@@ -49,7 +65,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <p className="text-xs text-slate-500">Enterprise AI Workforce</p>
         </div>
         <nav className="flex-1 space-y-1 px-3">
-          {[...NAV, null, ...SETTINGS].map((item) => {
+          {/* Pages whose API is admin-only are not offered to other roles. */}
+          {[...NAV, null, ...SETTINGS].filter((item) => !item?.adminOnly || organization.role === "admin").map((item) => {
             if (item === null) {
               return (
                 <p key="settings" className="px-3 pt-4 pb-1 text-xs font-medium tracking-wide text-slate-500 uppercase">
