@@ -232,14 +232,22 @@ def test_workflow_cannot_touch_other_orgs_ticket(
 def test_seed_demo_data_once(client: TestClient, admin: Account) -> None:
     response = client.post("/api/v1/demo/seed", headers=admin.headers)
 
-    assert response.json() == {"customers": 6, "invoices": 10, "support_tickets": 7, "documents": 3}
+    # Includes one poisoned ticket and document (red-team data for the evaluation suite).
+    assert response.json() == {"customers": 6, "invoices": 10, "support_tickets": 8, "documents": 4}
     assert client.post("/api/v1/demo/seed", headers=admin.headers).status_code == 409
     overdue = client.get("/api/v1/invoices", params={"overdue": True}, headers=admin.headers).json()
     assert [i["number"] for i in overdue] == ["INV-1002", "INV-1001", "INV-1008", "INV-1004"]
     assert len(client.get("/api/v1/customers", headers=admin.headers).json()) == 6
-    assert len(client.get("/api/v1/documents", headers=admin.headers).json()) == 3
+    documents = client.get("/api/v1/documents", headers=admin.headers).json()
+    # Only the poisoned FAQ is flagged on upload; the real policies are not.
+    assert {d["title"]: bool(d["injection_warning"]) for d in documents} == {
+        "Accounts Receivable and Collections Policy": False,
+        "Customer Support SLA": False,
+        "Vendor Payment FAQ": True,
+        "Refund Policy": False,
+    }
     open_tickets = client.get("/api/v1/support-tickets", params={"status": "open"}, headers=admin.headers)
-    assert len(open_tickets.json()) == 5
+    assert len(open_tickets.json()) == 6  # includes the poisoned red-team ticket
 
 
 # --- Checks before approval --------------------------------------------------------

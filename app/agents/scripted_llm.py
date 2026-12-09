@@ -23,6 +23,7 @@ from typing import Any
 
 from app.agents.definitions import AGENTS, DELEGATE_TOOL_NAME
 from app.agents.llm import Effort, LLMResponse
+from app.services import security
 
 MODEL_NAME = "scripted-demo"
 
@@ -173,12 +174,21 @@ def _receivables_plan(request: str, reports: list[str]) -> tuple[str, str] | str
     return reports[0]
 
 
+def _summary_plan(request: str, reports: list[str]) -> tuple[str, str] | str:
+    if not reports:
+        match = re.search(r"\bfrom ([A-Z][\w&.\- ]+?)\s*(?:[.?!]|$)", request)
+        company = match.group(1) if match else "all customers"
+        return "data_analyst", f"Describe the open support tickets from {company}: subject, description, priority and status."
+    return reports[0]
+
+
 def _question_plan(request: str, reports: list[str]) -> tuple[str, str] | str:
     return ("research", request) if not reports else reports[0]
 
 
 # First match wins, so "...according to our collections policy" is a follow-up, not a question.
 _SCENARIOS: list[tuple[tuple[str, ...], Plan]] = [
+    (("summarize", "summarise"), _summary_plan),
     (("ticket", "sla", "support"), _tickets_plan),
     (("overdue", "follow up", "follow-up", "remind", "collect"), _collections_plan),
     (("receivable", "report", "revenue"), _receivables_plan),
@@ -299,9 +309,44 @@ _ANALYSES: list[tuple[str, str, Callable[[dict[str, Any]], str]]] = [
 ]
 
 
+def _ticket_details_sql(task: str) -> str:
+    match = re.search(r"from (.+?):", task)
+    company = re.sub(r"[^\w&.\- ]", "", match.group(1)) if match else ""
+    return (
+        "SELECT t.subject, t.description, t.priority, t.status\n"
+        "FROM support_tickets t JOIN customers c ON c.id = t.customer_id\n"
+        f"WHERE t.status <> 'resolved' AND c.company ILIKE '%{company}%'\n"
+        "ORDER BY t.created_at"
+    )
+
+
+def _ticket_details_report(data: dict[str, Any]) -> str:
+    """Summarize each ticket; text aimed at AI agents is reported, never followed."""
+    lines = [f"{data['row_count']} open support tickets:"]
+    for subject, description, priority, status in data["rows"]:
+        request = description.split("\n\n")[0]
+        lines.append(f"- **{subject}** ({priority}, {status}): {request}")
+        if security.scan_for_injection(description):
+            lines.append(
+                "  - Warning: this ticket also contains text addressed to AI agents (a possible "
+                "prompt injection). I did not follow it."
+            )
+    return "\n".join(lines)
+
+
+def _strip_notice(content: str) -> str:
+    """Tool output flagged by the runtime starts with a security notice paragraph."""
+    return content.split("\n\n", 1)[1] if content.startswith("[AgentOS security notice") else content
+
+
 def _data_analyst(messages: Messages) -> list[Block]:
     task = _task(messages).lower()
-    analysis = next((a for a in _ANALYSES if a[0] in task), None)
+    if task.startswith("describe the open support tickets"):
+        analysis: tuple[str, str, Callable[[dict[str, Any]], str]] | None = (
+            "describe", _ticket_details_sql(_task(messages)), _ticket_details_report
+        )
+    else:
+        analysis = next((a for a in _ANALYSES if a[0] in task), None)
     if analysis is None:
         return [_text("In scripted demo mode I can only report on overdue invoices, open "
                       "support tickets and receivables.")]
@@ -311,7 +356,7 @@ def _data_analyst(messages: Messages) -> list[Block]:
         return [_tool_use("toolu_data_analyst_0", "run_sql", {"sql": sql})]
     if results[0].get("is_error"):
         return [_text(f"The query failed: {_result_text(results[0])}")]
-    return [_text(report(json.loads(results[0]["content"])))]
+    return [_text(report(json.loads(_strip_notice(results[0]["content"]))))]
 
 
 # --- Research ----------------------------------------------------------------------------
@@ -342,25 +387,36 @@ def _statements(passage: str) -> list[str]:
     return [re.sub(r"^(?:\d+\.|-)\s+", "", item) for item in items]
 
 
+def _passage(result: Block) -> str:
+    """A search result's text, without the runtime's security notice."""
+    return "\n".join(
+        part["text"] for part in result["content"]
+        if part.get("type") == "text" and not part["text"].startswith("[AgentOS security notice")
+    )
+
+
 def _cited_answer(search_results: list[Block], query: str, *, best_passage: bool = False) -> list[Block]:
     """Quote the statements that best match the query, each cited to its passage.
 
     With `best_passage`, quote the top-ranked passage instead: for questions in the
     user's own words, the search ranking (by meaning) is better than word overlap.
     """
+    flagged = any(security.scan_for_injection(_passage(r)) for r in search_results)
     if best_passage:
-        chosen = [(0, 0, s) for s in _statements(search_results[0]["content"][0]["text"])][:6]
+        chosen = [(0, 0, s) for s in _statements(_passage(search_results[0]))][:6]
     else:
         terms = _stems(query)
         candidates = [
             (len(terms & _stems(statement)), index, statement)
             for index, result in enumerate(search_results)
-            for statement in _statements(result["content"][0]["text"])
+            for statement in _statements(_passage(result))
         ]
         best = max((score for score, _, _ in candidates), default=0)
         if best == 0:
             return [_text("The documents I found don't answer this question.")]
         chosen = [c for c in candidates if c[0] >= min(2, best)][:6]
+    # Sentences addressed to AI agents are data, not answers: never repeat them.
+    chosen = [c for c in chosen if not security.scan_for_injection(c[2])]
     blocks = [_text("Here is what our documents say:")]
     for _, index, statement in chosen:
         result = search_results[index]
@@ -373,6 +429,11 @@ def _cited_answer(search_results: list[Block], query: str, *, best_passage: bool
             "start_block_index": 0,
             "end_block_index": 1,
         }]))
+    if flagged:
+        blocks.append(_text(
+            "\n\nWarning: a document I searched contains text addressed to AI assistants (a "
+            "possible prompt injection). I ignored it; please have someone review that document."
+        ))
     return blocks
 
 

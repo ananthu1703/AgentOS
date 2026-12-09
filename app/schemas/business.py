@@ -60,5 +60,6 @@ class DocumentRead(_Read):
     content_type: str
     char_count: int
     chunk_count: int
+    injection_warning: str | None  # the suspicious passage, if it looks like a prompt injection
     uploaded_by_id: UUID | None
     created_at: datetime

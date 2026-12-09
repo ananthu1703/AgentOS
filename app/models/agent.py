@@ -100,6 +100,8 @@ class ToolCall(SQLModel, table=True):
     decided_by_id: UUID | None = Field(default=None, foreign_key="users.id")
     decided_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))  # type: ignore[call-overload]
     decision_comment: str | None = Field(default=None, max_length=1000)
+    # Set when the tool's output looks like a prompt injection: the suspicious passage.
+    security_flag: str | None = Field(default=None, sa_type=Text)  # type: ignore[call-overload]
     created_at: datetime = created_at_field()
 
 

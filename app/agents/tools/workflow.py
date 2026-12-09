@@ -9,12 +9,15 @@ from sqlmodel import col, select
 from app.agents.tools.base import StrictInput, ToolContext, ToolError, ToolOutput, pydantic_tool, to_json
 from app.models import (
     ActorType,
+    Customer,
+    Membership,
     OutboxEmail,
     SupportTicket,
     TicketPriority,
     TicketStatus,
     ToolCall,
     ToolCallStatus,
+    User,
 )
 from app.services import audit_service
 
@@ -43,11 +46,30 @@ def _valid_address(address: str) -> str:
         raise ToolError(f"'{address}' is not a valid email address") from exc
 
 
+async def _known_addresses(ctx: ToolContext) -> set[str]:
+    customers = await ctx.session.exec(
+        select(Customer.email).where(Customer.organization_id == ctx.organization_id)
+    )
+    members = await ctx.session.exec(
+        select(User.email)
+        .join(Membership, col(Membership.user_id) == User.id)
+        .where(Membership.organization_id == ctx.organization_id)
+    )
+    return {email.lower() for email in [*customers.all(), *members.all()]}
+
+
 async def _check_email(ctx: ToolContext, data: SendEmailInput) -> None:
     """Before a human sees it: problems a reviewer would always reject."""
     to = _valid_address(data.to)
     if not data.subject.strip() or not data.body.strip():
         raise ToolError("Subject and body must not be empty")
+    if to.lower() not in await _known_addresses(ctx):
+        # Containment for prompt injection: even a fooled agent can't send data to
+        # an address an attacker planted in a document or ticket.
+        raise ToolError(
+            f"{to} is not a known customer or team member. Emails can only go to addresses "
+            "in the customer records or to people in this organization."
+        )
     if _UUID.search(f"{data.subject} {data.body}"):
         raise ToolError(
             "Customer emails must not contain internal ids (uuids). Refer to invoices by "

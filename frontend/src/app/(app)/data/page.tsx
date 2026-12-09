@@ -193,7 +193,18 @@ function Documents() {
       <ul className="divide-y divide-slate-100">
         {data?.map((d) => (
           <li key={d.id} className="flex items-center justify-between gap-4 px-4 py-3 text-sm">
-            <span><span className="font-medium">{d.title}</span> <span className="text-slate-400">{d.filename}</span></span>
+            <span className="space-y-1">
+              <span className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">{d.title}</span>
+                <span className="text-slate-400">{d.filename}</span>
+                {d.injection_warning && <Badge value="failed" label="possible prompt injection" />}
+              </span>
+              {d.injection_warning && (
+                <span className="block text-xs text-red-700">
+                  Contains text aimed at AI agents: <q className="italic">{d.injection_warning}</q>
+                </span>
+              )}
+            </span>
             <span className="flex items-center gap-4 text-xs text-slate-500">
               {d.chunk_count} {d.chunk_count === 1 ? "passage" : "passages"} · {formatTime(d.created_at)}
               {isAdmin && (

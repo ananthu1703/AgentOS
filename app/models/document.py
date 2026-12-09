@@ -25,6 +25,8 @@ class Document(SQLModel, table=True):
     content_type: str = Field(max_length=100)
     char_count: int
     chunk_count: int
+    # Set when the text looks like it tries to instruct AI agents (possible prompt injection).
+    injection_warning: str | None = Field(default=None, sa_type=Text)  # type: ignore[call-overload]
     created_at: datetime = created_at_field()
 
 

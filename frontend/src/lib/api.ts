@@ -56,6 +56,8 @@ export interface ToolCall {
   /** Document search results (instead of `output`). */
   output_blocks: SearchResultBlock[] | null;
   decision_comment: string | null;
+  /** The suspicious passage, if this tool's output looked like a prompt injection. */
+  security_flag: string | null;
   created_at: string;
 }
 
@@ -115,6 +117,7 @@ export interface DocumentInfo {
   title: string;
   filename: string;
   chunk_count: number;
+  injection_warning: string | null;
   created_at: string;
 }
 

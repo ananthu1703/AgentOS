@@ -52,7 +52,7 @@ from app.models import (
     ToolCall,
     ToolCallStatus,
 )
-from app.services import audit_service
+from app.services import audit_service, security
 
 logger = logging.getLogger(__name__)
 
@@ -399,12 +399,61 @@ async def _handle_tool_use(
         else:
             assert tool is not None
             output = await tool.handler(_tool_context(ctx, inv, call.decided_by_id), call.input)
+            output = _screen_output(ctx, inv, call, output)
     except (ToolError, ValidationError, AgentError) as exc:
         await _complete_call(ctx, inv, call, str(exc), False)
         return _tool_result(block, str(exc), True)
 
     await _complete_call(ctx, inv, call, output, True)
     return _tool_result(block, output, False)
+
+
+def _origin(tool_name: str) -> str:
+    if tool_name == "search_documents":
+        return "a company document"
+    if tool_name == "run_sql":
+        return "the business database (e.g. a customer-written ticket)"
+    if tool_name.startswith("mcp__"):
+        return f"the external system '{tool_name.split('__')[1]}'"
+    return f"the {tool_name} tool"
+
+
+def _screen_output(
+    ctx: _RunContext, inv: AgentInvocation, call: ToolCall, output: str | list[dict[str, Any]]
+) -> str | list[dict[str, Any]]:
+    """Scan what a tool returned for prompt injection before the agent reads it.
+
+    Flagged content still reaches the agent (it may be what the user asked about),
+    but marked as untrusted, and the finding is recorded and audited.
+    """
+    notice = security.SECURITY_NOTICE.format(origin=_origin(call.tool_name))
+    if isinstance(output, str):
+        found = security.scan_for_injection(output)
+        screened: str | list[dict[str, Any]] = f"{notice}\n\n{output}" if found else output
+    else:
+        found, blocks = None, []
+        for block in output:
+            text = " ".join(c.get("text", "") for c in block.get("content", []) if c.get("type") == "text")
+            if (hit := security.scan_for_injection(text)) is not None:
+                found = found or hit
+                block = {**block, "content": [{"type": "text", "text": notice}, *block.get("content", [])]}
+            blocks.append(block)
+        screened = blocks
+    if found is None:
+        return output
+    call.security_flag = found
+    audit_service.record_event(
+        ctx.session,
+        organization_id=ctx.run.organization_id,
+        actor_type=ActorType.SYSTEM,
+        actor_id=None,
+        action="security.injection_detected",
+        resource_type="tool_call",
+        resource_id=call.id,
+        details={"agent": inv.agent_name, "tool": call.tool_name, "run_id": str(ctx.run.id), "passage": found},
+    )
+    logger.warning("Possible prompt injection in %s output (run %s)", call.tool_name, ctx.run.id)
+    return screened
 
 
 def _tool_context(ctx: _RunContext, inv: AgentInvocation, approved_by_id: UUID | None) -> ToolContext:

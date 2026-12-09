@@ -8,6 +8,7 @@ const ACTOR_STYLE: Record<string, string> = { user: "user", agent: "running", sy
 
 function summary(event: AuditEvent): string {
   const d = event.details as Record<string, string>;
+  if (d.passage) return `possible prompt injection: “${d.passage}”`;
   if (d.tool) return `${d.agent ?? ""} · ${d.tool}`;
   if (d.email) return d.email;
   if (d.to) return `to ${d.to}`;

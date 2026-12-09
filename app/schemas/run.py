@@ -56,6 +56,7 @@ class ToolCallRead(BaseModel):
     decided_by_id: UUID | None
     decided_at: datetime | None
     decision_comment: str | None
+    security_flag: str | None  # suspicious passage, if the output looked like a prompt injection
     created_at: datetime
 
 

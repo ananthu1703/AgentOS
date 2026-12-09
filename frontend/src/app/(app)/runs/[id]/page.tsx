@@ -45,6 +45,8 @@ export default function RunPage() {
         </p>
       </div>
 
+      <SecurityBanner calls={run.tool_calls} />
+
       {pending.length > 0 && (
         <section className="space-y-3">
           <h2 className="text-sm font-semibold text-amber-800">
@@ -142,6 +144,7 @@ function TimelineStep({ call, waiting }: { call: ToolCall; waiting: boolean }) {
         <code className="text-slate-900">{call.tool_name}</code>
         <Badge value={call.status} />
         {call.requires_approval && <span className="text-xs text-slate-400">needs approval</span>}
+        {call.security_flag && <Badge value="failed" label="possible prompt injection" />}
       </p>
       {/* Emails are shown in full in the approval cards and the outbox. */}
       <ToolInput call={call} compact />
@@ -150,6 +153,28 @@ function TimelineStep({ call, waiting }: { call: ToolCall; waiting: boolean }) {
       )}
       {call.output_blocks && <SearchResults blocks={call.output_blocks} />}
       {call.output && <ToolOutput call={call} />}
+    </div>
+  );
+}
+
+/** Shown when anything the agents read looked like instructions planted for AI agents. */
+function SecurityBanner({ calls }: { calls: ToolCall[] }) {
+  const flagged = calls.filter((c) => c.security_flag);
+  if (flagged.length === 0) return null;
+  return (
+    <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm">
+      <p className="font-semibold text-red-800">Possible prompt injection in data the agents read</p>
+      <p className="mt-1 text-red-700">
+        Text that looks like instructions aimed at AI agents was found and marked as untrusted. Check any
+        action in this run carefully before approving it.
+      </p>
+      <ul className="mt-2 space-y-1">
+        {flagged.map((call) => (
+          <li key={call.id} className="text-red-700">
+            <code className="text-xs">{call.tool_name}</code>: <q className="italic">{call.security_flag}</q>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

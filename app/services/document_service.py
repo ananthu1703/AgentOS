@@ -26,7 +26,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models import ActorType, Document, DocumentChunk
-from app.services import audit_service, embeddings
+from app.services import audit_service, embeddings, security
 from app.services.errors import NotFoundError, ServiceError
 
 CHUNK_TARGET_CHARS = 1200
@@ -108,6 +108,8 @@ async def ingest_document(
         content_type=content_type,
         char_count=sum(len(c.text) for c in chunks),
         chunk_count=len(chunks),
+        # Flagged on upload, so admins see it in the document list before any agent reads it.
+        injection_warning=security.scan_for_injection("\n\n".join(c.text for c in chunks)),
     )
     vectors = await embeddings.embed_passages([embeddings.passage_text(title, c.text) for c in chunks])
     session.add(document)
@@ -133,6 +135,17 @@ async def ingest_document(
         resource_id=document.id,
         details={"title": title, "filename": filename, "chunks": len(chunks)},
     )
+    if document.injection_warning:
+        audit_service.record_event(
+            session,
+            organization_id=organization_id,
+            actor_type=ActorType.SYSTEM,
+            actor_id=None,
+            action="security.injection_detected",
+            resource_type="document",
+            resource_id=document.id,
+            details={"title": title, "passage": document.injection_warning},
+        )
     await session.commit()
     return document
 
