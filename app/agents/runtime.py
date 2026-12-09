@@ -26,11 +26,14 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app import observability
 from app.agents.definitions import (
     AGENTS,
     DELEGATE_TOOL_API,
@@ -127,28 +130,38 @@ async def execute_run(
         if run is None:
             return
         await run_events.publish(session.bind, run_id, "status", status=RunStatus.RUNNING)  # type: ignore[arg-type]
-        while True:
-            ctx = _RunContext(session=session, llm=llm, run=run)
-            try:
-                root = await _get_or_create_root(ctx)
-                result = await _run_invocation(ctx, root)
-            except AwaitingApproval:
-                if await _pause_run(session, run):
-                    await run_events.publish(session.bind, run_id, "status", status=RunStatus.AWAITING_APPROVAL)  # type: ignore[arg-type]
-                    return
-                # Every pending call was decided while this execution was busy
-                # (the run wasn't paused then, so nobody resumed it): carry on,
-                # with fresh copies of the rows other sessions changed.
-                session.expunge_all()
-                run = await session.get_one(AgentRun, run_id)
-                continue
-            except Exception as exc:
-                logger.exception("Agent run %s failed", run_id)
-                await session.rollback()
-                await _finish_run(session, run_id, RunStatus.FAILED, error=_describe(exc))
-                return
-            await _finish_run(session, run_id, RunStatus.COMPLETED, result=result)
-            return
+        with observability.run_span("agent_run", "run", run, **{"agentos.run.request": run.request[:300]}) as span:
+            outcome = await _execute(session, run, llm)
+            span.set_attribute("agentos.run.outcome", outcome)
+            if outcome == "failed":
+                span.set_status(Status(StatusCode.ERROR, "run failed"))
+
+
+async def _execute(session: AsyncSession, run: AgentRun, llm: LLMClient) -> str:
+    """The run loop of one execution. Returns how it ended: completed, failed or paused."""
+    run_id = run.id
+    while True:
+        ctx = _RunContext(session=session, llm=llm, run=run)
+        try:
+            root = await _get_or_create_root(ctx)
+            result = await _run_invocation(ctx, root)
+        except AwaitingApproval:
+            if await _pause_run(session, run):
+                await run_events.publish(session.bind, run_id, "status", status=RunStatus.AWAITING_APPROVAL)  # type: ignore[arg-type]
+                return "paused"
+            # Every pending call was decided while this execution was busy
+            # (the run wasn't paused then, so nobody resumed it): carry on,
+            # with fresh copies of the rows other sessions changed.
+            session.expunge_all()
+            run = await session.get_one(AgentRun, run_id)
+            continue
+        except Exception as exc:
+            logger.exception("Agent run %s failed", run_id)
+            await session.rollback()
+            await _finish_run(session, run_id, RunStatus.FAILED, error=_describe(exc))
+            return "failed"
+        await _finish_run(session, run_id, RunStatus.COMPLETED, result=result)
+        return "completed"
 
 
 async def _pause_run(session: AsyncSession, run: AgentRun) -> bool:
@@ -243,7 +256,17 @@ async def _get_or_create_root(ctx: _RunContext) -> AgentInvocation:
 
 
 async def _run_invocation(ctx: _RunContext, inv: AgentInvocation) -> str:
-    """Drive one agent's conversation to its final answer."""
+    """Drive one agent's conversation to its final answer (traced as invoke_agent)."""
+    with observability.run_span(
+        f"invoke_agent {inv.agent_name}",
+        "agent",
+        ctx.run,
+        **{"gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": inv.agent_name},
+    ):
+        return await _drive_invocation(ctx, inv)
+
+
+async def _drive_invocation(ctx: _RunContext, inv: AgentInvocation) -> str:
     if inv.status == InvocationStatus.COMPLETED:
         return inv.result or ""
     agent = AGENTS[inv.agent_name]
@@ -286,14 +309,30 @@ async def _run_invocation(ctx: _RunContext, inv: AgentInvocation) -> str:
 
         await _emit(ctx, "thinking", agent=agent.name)
         live_text = run_events.TextStream(ctx.session.bind, ctx.run.id, agent.name)  # type: ignore[arg-type]
-        response = await ctx.llm.create_message(
-            system=await _system_prompt(ctx, agent),
-            tools=_tool_definitions(agent, await _tools_for(ctx, agent)),
-            messages=inv.messages,
-            effort=agent.effort,
-            max_tokens=MAX_TOKENS,
-            on_text=live_text.write,
-        )
+        provider = get_settings().llm_provider
+        with observability.run_span(
+            f"chat {agent.name}",
+            "llm",
+            ctx.run,
+            **{"gen_ai.operation.name": "chat", "gen_ai.provider.name": provider, "gen_ai.agent.name": agent.name},
+        ) as span:
+            response = await ctx.llm.create_message(
+                system=await _system_prompt(ctx, agent),
+                tools=_tool_definitions(agent, await _tools_for(ctx, agent)),
+                messages=inv.messages,
+                effort=agent.effort,
+                max_tokens=MAX_TOKENS,
+                on_text=live_text.write,
+            )
+            span.update_name(f"chat {response.model}")
+            span.set_attributes({
+                "gen_ai.response.model": response.model,
+                "gen_ai.usage.input_tokens": response.input_tokens + response.cache_read_input_tokens,
+                "gen_ai.usage.output_tokens": response.output_tokens,
+                "gen_ai.response.finish_reasons": [response.stop_reason or ""],
+                "agentos.llm.cached_input_tokens": response.cache_read_input_tokens,
+                "agentos.llm.tool_calls": sum(1 for b in response.content if b.get("type") == "tool_use"),
+            })
         await live_text.flush()
         ctx.session.add(
             LLMCall(
@@ -401,16 +440,31 @@ async def _handle_tool_use(
         ctx.session.add(call)
         await ctx.session.commit()
 
-    try:
-        if is_delegate:
-            output: str | list[dict[str, Any]] = await _delegate(ctx, inv, block)
-        else:
-            assert tool is not None
-            output = await tool.handler(_tool_context(ctx, inv, call.decided_by_id), call.input)
-            output = _screen_output(ctx, inv, call, output)
-    except (ToolError, ValidationError, AgentError) as exc:
-        await _complete_call(ctx, inv, call, str(exc), False)
-        return _tool_result(block, str(exc), True)
+    with observability.run_span(
+        f"execute_tool {name}",
+        "tool",
+        ctx.run,
+        **{
+            "gen_ai.operation.name": "execute_tool",
+            "gen_ai.tool.name": name,
+            "gen_ai.tool.call.id": block["id"],
+            "gen_ai.agent.name": agent.name,
+            "agentos.tool.approved_by_human": call.decided_by_id is not None,
+        },
+    ) as span:
+        try:
+            if is_delegate:
+                output: str | list[dict[str, Any]] = await _delegate(ctx, inv, block)
+            else:
+                assert tool is not None
+                output = await tool.handler(_tool_context(ctx, inv, call.decided_by_id), call.input)
+                output = _screen_output(ctx, inv, call, output)
+        except (ToolError, ValidationError, AgentError) as exc:
+            span.set_status(Status(StatusCode.ERROR, str(exc)[:300]))
+            await _complete_call(ctx, inv, call, str(exc), False)
+            return _tool_result(block, str(exc), True)
+        if call.security_flag:
+            span.set_attribute("agentos.security.injection_suspected", True)
 
     await _complete_call(ctx, inv, call, output, True)
     return _tool_result(block, output, False)
@@ -504,6 +558,9 @@ async def _request_approval(ctx: _RunContext, call: ToolCall, *, is_new: bool) -
     )
     await ctx.session.commit()
     await _emit(ctx, "step", agent=call.agent_name)
+    trace.get_current_span().add_event(
+        "approval_requested", {"gen_ai.tool.name": call.tool_name, "agentos.tool_call_id": str(call.id)}
+    )
     raise AwaitingApproval
 
 

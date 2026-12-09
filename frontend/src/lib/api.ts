@@ -68,6 +68,19 @@ export interface SearchResultBlock {
   content: { type: "text"; text: string }[];
 }
 
+export interface TraceSpan {
+  span_id: string;
+  trace_id: string;
+  parent_span_id: string | null;
+  name: string;
+  kind: "run" | "agent" | "llm" | "tool";
+  status: "ok" | "error";
+  start_time: string;
+  end_time: string;
+  duration_ms: number;
+  attributes: Record<string, unknown>;
+}
+
 export interface RunDetail extends Run {
   usage: { llm_calls: number; input_tokens: number; output_tokens: number; cost_usd: string };
   invocations: Invocation[];

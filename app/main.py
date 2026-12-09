@@ -28,6 +28,8 @@ from app.api import (
     users,
 )
 from app.config import get_settings
+from app.observability import flush as flush_traces
+from app.observability import setup_tracing
 from app.db import create_engine, create_session_factory
 from app.services import document_service
 from app.services.errors import ConflictError, NotFoundError, ServiceError
@@ -39,6 +41,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # The engine (connection pool) lives exactly as long as the app.
     settings = get_settings()
+    setup_tracing(settings)
     engine = create_engine(settings.database_url)
     app.state.session_factory = create_session_factory(engine)
     llm: LLMClient
@@ -56,6 +59,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     backfill = asyncio.create_task(_backfill_embeddings(app.state.session_factory))
     yield
     backfill.cancel()
+    flush_traces()
     await engine.dispose()
 
 

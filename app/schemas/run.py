@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from app.models import InvocationStatus, RunStatus, ToolCallStatus
 
@@ -81,3 +81,24 @@ class ApprovalDecision(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     comment: str | None = Field(default=None, max_length=1000)
+
+
+class TraceSpanRead(BaseModel):
+    """One OpenTelemetry span of a run (see app/observability.py)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    span_id: str
+    trace_id: str
+    parent_span_id: str | None
+    name: str
+    kind: str  # run | agent | llm | tool
+    status: str  # ok | error
+    start_time: datetime
+    end_time: datetime
+    attributes: dict[str, Any]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def duration_ms(self) -> int:
+        return int((self.end_time - self.start_time).total_seconds() * 1000)

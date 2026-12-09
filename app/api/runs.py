@@ -9,7 +9,7 @@ from app.agents.runtime import execute_run
 from app.api.deps import OrgContextDep
 from app.db import SessionDep
 from app.models import RunStatus
-from app.schemas.run import RunCreate, RunDetail, RunRead
+from app.schemas.run import RunCreate, RunDetail, RunRead, TraceSpanRead
 from app.services import run_events, run_service
 
 router = APIRouter(prefix="/api/v1/runs", tags=["agent runs"])
@@ -59,6 +59,15 @@ async def get_run(run_id: UUID, ctx: OrgContextDep, session: SessionDep) -> RunD
 
 
 _FINISHED = {RunStatus.COMPLETED, RunStatus.FAILED}
+
+
+@router.get("/{run_id}/trace")
+async def get_run_trace(run_id: UUID, ctx: OrgContextDep, session: SessionDep) -> list[TraceSpanRead]:
+    """The run's OpenTelemetry spans (agents, model calls, tools), for the trace view."""
+    spans = await run_service.get_trace(session, ctx.organization_id, run_id)
+    if spans is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    return [TraceSpanRead.model_validate(span) for span in spans]
 
 
 async def visible_run(run_id: UUID, ctx: OrgContextDep, session: SessionDep, response: Response) -> UUID:

@@ -8,8 +8,9 @@ import { useParams } from "next/navigation";
 import { useEffect, useRef } from "react";
 
 import { ApprovalCard, ToolInput } from "@/components/approval-card";
+import { TraceWaterfall } from "@/components/trace-waterfall";
 import { AGENTS, AgentTag, Badge, Card, ErrorNote, MarkdownText, cx } from "@/components/ui";
-import type { RunDetail, SearchResultBlock, ToolCall } from "@/lib/api";
+import type { RunDetail, SearchResultBlock, ToolCall, TraceSpan } from "@/lib/api";
 import { type LiveState, useRunEvents } from "@/lib/live";
 import { useApi } from "@/lib/session";
 
@@ -91,6 +92,16 @@ export default function RunPage() {
         </h2>
         <Timeline run={run} live={live} />
       </section>
+
+      <section>
+        <h2 className="mb-1 text-sm font-semibold text-slate-900">Trace</h2>
+        <p className="mb-3 text-xs text-slate-500">
+          OpenTelemetry spans of this run (GenAI conventions): where the time went, per agent, model call and tool.
+        </p>
+        <Card className="p-5">
+          <RunTrace run={run} />
+        </Card>
+      </section>
     </div>
   );
 }
@@ -121,6 +132,22 @@ function Timeline({ run, live }: { run: RunDetail; live: LiveState }) {
       </ol>
     </Card>
   );
+}
+
+const OUTCOME: Record<string, string> = { completed: "completed", failed: "failed", awaiting_approval: "paused" };
+
+function RunTrace({ run }: { run: RunDetail }) {
+  // Spans are exported a moment after each step: refresh until the latest
+  // execution's outcome matches the run's status.
+  const { data } = useApi<TraceSpan[]>(`/runs/${run.id}/trace?status=${run.status}`, {
+    refreshInterval: (spans) => {
+      const roots = (spans ?? []).filter((s) => s.kind === "run");
+      const latest = roots.at(-1)?.attributes["agentos.run.outcome"];
+      return latest && latest === OUTCOME[run.status] ? 0 : 1500;
+    },
+  });
+  if (!data) return <p className="text-sm text-slate-400">Loading…</p>;
+  return <TraceWaterfall spans={data} />;
 }
 
 /** What's happening right now, from the live event stream. */

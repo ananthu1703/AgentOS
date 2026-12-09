@@ -51,6 +51,14 @@ the agents propose is rejected automatically, so an evaluation never sends anyth
 
 ![Evaluation results](docs/screenshots/evaluations.png)
 
+**Live streaming and tracing.** The run page streams each step and the answer as the model
+writes it, and shows every run as an **OpenTelemetry trace**: a waterfall of agents, model
+calls (with tokens) and tools, so you can see where the time went.
+
+| Live: the answer as it's written | Trace: where the time went |
+|---|---|
+| ![Live streaming on the run page](docs/screenshots/live-streaming.png) | ![OpenTelemetry trace waterfall](docs/screenshots/trace.png) |
+
 Also included: document upload, a team page for roles, and **integrations** that connect
 external tools through MCP servers (tested here against a small local CRM server).
 
@@ -155,6 +163,14 @@ stateDiagram-v2
   by token (`stream=True`, tool calls reassembled from pieces). One gotcha worth knowing: the
   Next.js proxy gzips responses and so buffered the whole stream until the end;
   `Cache-Control: no-transform` on the stream fixes it.
+- **Tracing with OpenTelemetry.** Every execution of a run is a trace of nested spans named after
+  the OpenTelemetry **GenAI semantic conventions** (`invoke_agent`, `chat` with `gen_ai.usage.*`
+  tokens, `execute_tool`). A custom exporter stores them for the run page's waterfall; set
+  `OTEL_EXPORTER_OTLP_ENDPOINT` to also send them to Jaeger, Langfuse or any OTLP backend.
+  FastAPI's own built-in spans (the HTTP request and its background task) sit on top, so a
+  trace goes from the click to the last tool call. A run that waits for approval is one trace
+  before the pause and one after; a pause isn't marked as an error. Try it with
+  `docker compose --profile tracing up -d` (Jaeger UI on http://localhost:16686).
 - **Multi-tenant from day one.** Every request names an organization (`X-Organization-ID`)
   and is checked against the user's membership and role (`member` < `approver` < `admin`).
 - **One interface for every model.** The runtime only talks to `LLMClient`. Claude, Groq,
@@ -235,6 +251,9 @@ LLM-as-judge faithfulness check, and two prompt-injection red-team cases):
 | `app/agents/openai_compat.py` | Adapter for OpenAI-compatible providers (Groq, Gemini) |
 | `app/agents/evaluation.py` | Evaluation test cases and their graders |
 | `app/agents/judge.py` | LLM-as-judge: checks each claim of an answer against the sources |
+| `app/observability.py` | OpenTelemetry tracing: GenAI spans, database exporter, optional OTLP export |
+| `app/services/run_events.py` | Live run events over PostgreSQL LISTEN/NOTIFY |
+| `app/services/security.py` | Prompt-injection detection |
 | `alembic/` | Database migrations |
 | `tests/` | pytest suite, run against a real Postgres |
 | `frontend/` | Next.js app ([its README](frontend/README.md) explains each file) |
@@ -265,6 +284,7 @@ Interactive docs: http://localhost:8000/docs.
 1. `POST /api/v1/runs` `{"request": "..."}` returns `202` at once; the agents run in the background.
 2. `GET /api/v1/runs/{id}` returns the status, result, every agent and tool call, tokens and cost.
    `GET /api/v1/runs/{id}/events` streams it live (SSE): `status`, `thinking`, `text`, `step`.
+   `GET /api/v1/runs/{id}/trace` returns its OpenTelemetry spans.
 3. When the status is `awaiting_approval`, `GET /api/v1/approvals` lists what the agents want
    to do. An `approver` or `admin` calls `POST /api/v1/approvals/{id}/approve` (or `/reject`,
    optionally with `{"comment": "..."}`), and the run continues.

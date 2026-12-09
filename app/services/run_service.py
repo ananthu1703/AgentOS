@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.models import ActorType, AgentInvocation, AgentRun, LLMCall, RunStatus, ToolCall
+from app.models import ActorType, AgentInvocation, AgentRun, LLMCall, RunStatus, ToolCall, TraceSpan
 from app.models import ToolCallStatus
 from app.schemas.run import (
     InvocationRead,
@@ -63,6 +63,17 @@ async def get_run(session: AsyncSession, organization_id: UUID, run_id: UUID) ->
             select(AgentRun).where(AgentRun.id == run_id, AgentRun.organization_id == organization_id)
         )
     ).first()
+
+
+async def get_trace(session: AsyncSession, organization_id: UUID, run_id: UUID) -> Sequence[TraceSpan] | None:
+    """The run's spans in start order (None if the run isn't in this organization)."""
+    if await get_run(session, organization_id, run_id) is None:
+        return None
+    return (
+        await session.exec(
+            select(TraceSpan).where(TraceSpan.run_id == run_id).order_by(col(TraceSpan.start_time))
+        )
+    ).all()
 
 
 async def get_run_detail(
