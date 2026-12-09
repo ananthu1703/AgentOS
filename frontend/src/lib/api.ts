@@ -252,15 +252,20 @@ export interface Credentials {
   organizationId?: string;
 }
 
+export function authHeaders(credentials: Credentials | null, base?: HeadersInit): Headers {
+  const headers = new Headers(base);
+  if (credentials) headers.set("Authorization", `Bearer ${credentials.token}`);
+  if (credentials?.organizationId) headers.set("X-Organization-ID", credentials.organizationId);
+  return headers;
+}
+
 /** Calls the backend; throws ApiError with the server's `detail` message on failure. */
 export async function api<T>(
   path: string,
   credentials: Credentials | null,
   init: RequestInit & { json?: unknown } = {},
 ): Promise<T> {
-  const headers = new Headers(init.headers);
-  if (credentials) headers.set("Authorization", `Bearer ${credentials.token}`);
-  if (credentials?.organizationId) headers.set("X-Organization-ID", credentials.organizationId);
+  const headers = authHeaders(credentials, init.headers);
   let body = init.body;
   if (init.json !== undefined) {
     headers.set("Content-Type", "application/json");

@@ -20,9 +20,10 @@ from typing import Any
 
 import openai
 from openai import AsyncOpenAI
+from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletion
 
-from app.agents.llm import Effort, LLMConfigurationError, LLMResponse, describe_provider_error
+from app.agents.llm import Effort, LLMConfigurationError, LLMResponse, TextCallback, describe_provider_error
 from app.config import Settings
 
 
@@ -99,22 +100,59 @@ class OpenAICompatibleLLM:
         messages: list[dict[str, Any]],
         effort: Effort,
         max_tokens: int,
+        on_text: TextCallback | None = None,
     ) -> LLMResponse:
         client = self._get_client()
+        request: dict[str, Any] = {
+            "model": self._model,
+            "messages": [{"role": "system", "content": system}, *to_openai_messages(messages)],
+            "tools": [to_openai_tool(t) for t in tools] or None,
+            "max_tokens": min(max_tokens, self._provider.max_output_tokens),
+        }
         started = time.perf_counter()
         try:
-            response = await client.chat.completions.create(
-                model=self._model,
-                messages=[{"role": "system", "content": system}, *to_openai_messages(messages)],  # type: ignore[list-item]
-                tools=[to_openai_tool(t) for t in tools] or None,  # type: ignore[arg-type]
-                max_tokens=min(max_tokens, self._provider.max_output_tokens),
-            )
+            if on_text is not None:
+                return await self._stream(client, request, on_text, started)
+            response = await client.chat.completions.create(**request)
         except openai.APIError as exc:
             readable = describe_provider_error(self._provider.name, exc, openai)
             if readable is None:
                 raise
             raise readable from exc
         return from_openai_response(response, int((time.perf_counter() - started) * 1000))
+
+    async def _stream(
+        self, client: AsyncOpenAI, request: dict[str, Any], on_text: TextCallback, started: float
+    ) -> LLMResponse:
+        """Stream the reply: text goes to `on_text` as it's written; tool calls are assembled."""
+        stream = await client.chat.completions.create(**request, stream=True, stream_options={"include_usage": True})
+        text: list[str] = []
+        calls: dict[int, dict[str, str]] = {}  # tool calls arrive in pieces, keyed by index
+        finish_reason, model, request_id, usage = None, self._model, None, None
+        async for chunk in stream:
+            model, request_id = chunk.model or model, request_id or chunk.id
+            usage = chunk.usage or _groq_usage(chunk) or usage
+            for choice in chunk.choices:
+                finish_reason = choice.finish_reason or finish_reason
+                delta = choice.delta
+                if delta.content:
+                    text.append(delta.content)
+                    await on_text(delta.content.translate(_PLAIN))
+                for piece in delta.tool_calls or []:
+                    call = calls.setdefault(piece.index, {"id": "", "name": "", "arguments": ""})
+                    call["id"] = piece.id or call["id"]
+                    if piece.function is not None:
+                        call["name"] += piece.function.name or ""
+                        call["arguments"] += piece.function.arguments or ""
+        return _response(
+            text="".join(text),
+            tool_calls=[(c["id"], c["name"], c["arguments"]) for _, c in sorted(calls.items())],
+            finish_reason=finish_reason,
+            model=model,
+            request_id=request_id,
+            usage=usage,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
 
 
 # --- Claude format -> Chat Completions ---------------------------------------------------
@@ -195,29 +233,56 @@ def _result_text(content: str | list[dict[str, Any]]) -> str:
 
 def from_openai_response(response: ChatCompletion, latency_ms: int) -> LLMResponse:
     choice = response.choices[0]
+    return _response(
+        text=choice.message.content or "",
+        tool_calls=[
+            (call.id, call.function.name, call.function.arguments)
+            for call in choice.message.tool_calls or []
+            if getattr(call, "function", None) is not None  # custom tool calls: not something we offer
+        ],
+        finish_reason=choice.finish_reason,
+        model=response.model,
+        request_id=response.id,
+        usage=response.usage,
+        latency_ms=latency_ms,
+    )
+
+
+def _response(
+    *,
+    text: str,
+    tool_calls: list[tuple[str, str, str]],  # (id, name, JSON arguments)
+    finish_reason: str | None,
+    model: str,
+    request_id: str | None,
+    usage: CompletionUsage | None,
+    latency_ms: int,
+) -> LLMResponse:
     blocks: list[dict[str, Any]] = []
-    if choice.message.content:
-        blocks.append({"type": "text", "text": _clean_text(choice.message.content)})
-    for call in choice.message.tool_calls or []:
-        function = getattr(call, "function", None)
-        if function is None:  # a non-function (custom) tool call: not something we offer
-            continue
-        blocks.append(
-            {"type": "tool_use", "id": call.id, "name": function.name, "input": _parse_arguments(function.arguments)}
-        )
-    usage = response.usage
+    if text:
+        blocks.append({"type": "text", "text": _clean_text(text)})
+    blocks.extend(
+        {"type": "tool_use", "id": call_id, "name": name, "input": _parse_arguments(arguments)}
+        for call_id, name, arguments in tool_calls
+    )
     cached = (usage.prompt_tokens_details.cached_tokens or 0) if usage and usage.prompt_tokens_details else 0
     return LLMResponse(
         content=blocks,
-        stop_reason=_STOP_REASONS.get(choice.finish_reason or "", choice.finish_reason),
-        model=response.model,
+        stop_reason=_STOP_REASONS.get(finish_reason or "", finish_reason),
+        model=model,
         input_tokens=(usage.prompt_tokens - cached) if usage else 0,
         output_tokens=usage.completion_tokens if usage else 0,
         cache_creation_input_tokens=0,
         cache_read_input_tokens=cached,
         latency_ms=latency_ms,
-        request_id=response.id,
+        request_id=request_id,
     )
+
+
+def _groq_usage(chunk: Any) -> CompletionUsage | None:
+    """Groq reports a stream's usage in an extra `x_groq` field on the last chunk."""
+    extra = (getattr(chunk, "model_extra", None) or {}).get("x_groq") or {}
+    return CompletionUsage.model_validate(extra["usage"]) if isinstance(extra, dict) and extra.get("usage") else None
 
 
 # Typographic spaces and hyphens some models (gpt-oss) put between words and digits.

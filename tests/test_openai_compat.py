@@ -170,16 +170,39 @@ class FakeGroq:
     def _text(self, text: str) -> httpx.Response:
         return self._reply({"role": "assistant", "content": text}, "stop")
 
+    USAGE = {"prompt_tokens": 500, "completion_tokens": 50, "total_tokens": 550,
+             "prompt_tokens_details": {"cached_tokens": 100}}
+
     def _reply(self, message: dict[str, Any], finish_reason: str) -> httpx.Response:
+        if self.requests[-1].get("stream"):
+            return self._stream(message, finish_reason)
         return httpx.Response(200, json={
             "id": f"req_{len(self.requests)}",
             "object": "chat.completion",
             "created": 0,
             "model": "openai/gpt-oss-120b",
             "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
-            "usage": {"prompt_tokens": 500, "completion_tokens": 50, "total_tokens": 550,
-                      "prompt_tokens_details": {"cached_tokens": 100}},
+            "usage": self.USAGE,
         })
+
+    def _stream(self, message: dict[str, Any], finish_reason: str) -> httpx.Response:
+        """Like a real provider: text in small pieces, tool call arguments split across chunks."""
+        deltas: list[dict[str, Any]] = []
+        text_ = message.get("content") or ""
+        deltas += [{"content": text_[i : i + 7]} for i in range(0, len(text_), 7)]
+        for index, call in enumerate(message.get("tool_calls") or []):
+            arguments = call["function"]["arguments"]
+            half = len(arguments) // 2
+            deltas.append({"tool_calls": [{"index": index, "id": call["id"], "type": "function",
+                                           "function": {"name": call["function"]["name"], "arguments": arguments[:half]}}]})
+            deltas.append({"tool_calls": [{"index": index, "function": {"arguments": arguments[half:]}}]})
+        base = {"id": f"req_{len(self.requests)}", "object": "chat.completion.chunk", "created": 0,
+                "model": "openai/gpt-oss-120b"}
+        chunks = [{**base, "choices": [{"index": 0, "delta": d, "finish_reason": None}]} for d in deltas]
+        chunks.append({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]})
+        chunks.append({**base, "choices": [], "usage": self.USAGE})
+        body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body.encode())
 
 
 def test_agent_run_through_an_openai_compatible_provider(client: TestClient, admin: Account) -> None:

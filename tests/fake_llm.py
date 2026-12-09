@@ -68,6 +68,7 @@ class FakeLLM:
         messages: list[dict[str, Any]],
         effort: Effort,
         max_tokens: int,
+        on_text: Any = None,
     ) -> LLMResponse:
         agent = next(a.name for a in AGENTS.values() if system.startswith(a.system_prompt))
         self.systems.append((agent, system))

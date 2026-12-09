@@ -8,6 +8,7 @@ import re
 import time
 from dataclasses import dataclass
 from decimal import Decimal
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal, Protocol
 
 import anthropic
@@ -17,6 +18,8 @@ from anthropic.types.beta import BetaMessage
 from app.config import Settings
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
+# Receives the answer's text as the model writes it (for live streaming to the UI).
+TextCallback = Callable[[str], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,7 @@ class LLMClient(Protocol):
         messages: list[dict[str, Any]],
         effort: Effort,
         max_tokens: int,
+        on_text: TextCallback | None = None,
     ) -> LLMResponse: ...
 
 
@@ -91,6 +95,7 @@ class AnthropicLLM:
         messages: list[dict[str, Any]],
         effort: Effort,
         max_tokens: int,
+        on_text: TextCallback | None = None,  # not streamed yet: the answer arrives whole
     ) -> LLMResponse:
         started = time.perf_counter()
         try:

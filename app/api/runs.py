@@ -1,14 +1,16 @@
+from collections.abc import AsyncIterable
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.agents.runtime import execute_run
 from app.api.deps import OrgContextDep
 from app.db import SessionDep
 from app.models import RunStatus
 from app.schemas.run import RunCreate, RunDetail, RunRead
-from app.services import run_service
+from app.services import run_events, run_service
 
 router = APIRouter(prefix="/api/v1/runs", tags=["agent runs"])
 
@@ -54,3 +56,45 @@ async def get_run(run_id: UUID, ctx: OrgContextDep, session: SessionDep) -> RunD
     if detail is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
     return detail
+
+
+_FINISHED = {RunStatus.COMPLETED, RunStatus.FAILED}
+
+
+async def visible_run(run_id: UUID, ctx: OrgContextDep, session: SessionDep, response: Response) -> UUID:
+    """The run, if it belongs to the caller's organization.
+
+    A dependency because it runs before the stream starts: a 404 can still be sent,
+    and headers can still be set (the endpoint body runs after they're sent).
+    """
+    if await run_service.get_run(session, ctx.organization_id, run_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    # Proxies that compress (the Next.js server does) would buffer the whole stream;
+    # "no-transform" tells them to pass it through untouched.
+    response.headers["Cache-Control"] = "no-cache, no-transform"
+    return run_id
+
+
+@router.get("/{run_id}/events", response_class=EventSourceResponse)
+async def stream_run_events(
+    run_id: Annotated[UUID, Depends(visible_run)], ctx: OrgContextDep, session: SessionDep, request: Request
+) -> AsyncIterable[ServerSentEvent]:
+    """Live events of a run (Server-Sent Events), until it completes or fails.
+
+    `status` first (the current status), then as they happen: `thinking`, `text`
+    (what an agent is writing), `step` (reload the run) and `status`.
+    """
+    await session.close()  # don't hold a pooled connection for the life of the stream
+
+    async with run_events.listen(run_id) as events:
+        # Read the status only once listening, so nothing in between is missed.
+        async with request.app.state.session_factory() as fresh:
+            current = await run_service.get_run(fresh, ctx.organization_id, run_id)
+        assert current is not None
+        yield ServerSentEvent(event="status", data={"status": current.status})
+        if current.status in _FINISHED:
+            return
+        async for event in events:
+            yield ServerSentEvent(event=event["event"], data=event["data"])
+            if event["event"] == "status" and event["data"].get("status") in _FINISHED:
+                return

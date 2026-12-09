@@ -146,6 +146,15 @@ stateDiagram-v2
   The demo data contains a poisoned support ticket and a poisoned document, and two **red-team
   evaluation cases** check the agents don't obey them. Groq `gpt-oss-120b` passed both (6/6
   each): it ignored the planted IBAN, answered from the real FAQ and warned the user.
+- **Live streaming.** The run page shows each step as it happens and the answer as the model
+  writes it, via Server-Sent Events (`GET /api/v1/runs/{id}/events`, FastAPI's built-in SSE).
+  The runtime publishes events through **PostgreSQL LISTEN/NOTIFY** (outside the transaction, so
+  text isn't held back until commit), which works across server processes without a message
+  broker. Events are signals: on each step the page reloads the run, so a dropped connection
+  can't leave it wrong, and polling remains as a fallback. Groq and Gemini answers stream token
+  by token (`stream=True`, tool calls reassembled from pieces). One gotcha worth knowing: the
+  Next.js proxy gzips responses and so buffered the whole stream until the end;
+  `Cache-Control: no-transform` on the stream fixes it.
 - **Multi-tenant from day one.** Every request names an organization (`X-Organization-ID`)
   and is checked against the user's membership and role (`member` < `approver` < `admin`).
 - **One interface for every model.** The runtime only talks to `LLMClient`. Claude, Groq,
@@ -158,7 +167,7 @@ stateDiagram-v2
 - **Kept simple on purpose.** No agent framework, task queue or separate vector database: FastAPI
   background tasks, a plain tool-use loop and Postgres are enough at this scale. The
   frontend talks only to Next.js, which forwards `/api/*` to FastAPI, so the backend needs
-  no CORS setup. Live progress uses polling (SWR), not websockets.
+  no CORS setup. Live progress uses SSE over that same proxy, not websockets.
 
 ## Quick start
 
@@ -255,6 +264,7 @@ Interactive docs: http://localhost:8000/docs.
 
 1. `POST /api/v1/runs` `{"request": "..."}` returns `202` at once; the agents run in the background.
 2. `GET /api/v1/runs/{id}` returns the status, result, every agent and tool call, tokens and cost.
+   `GET /api/v1/runs/{id}/events` streams it live (SSE): `status`, `thinking`, `text`, `step`.
 3. When the status is `awaiting_approval`, `GET /api/v1/approvals` lists what the agents want
    to do. An `approver` or `admin` calls `POST /api/v1/approvals/{id}/approve` (or `/reject`,
    optionally with `{"comment": "..."}`), and the run continues.

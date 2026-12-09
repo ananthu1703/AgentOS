@@ -52,7 +52,7 @@ from app.models import (
     ToolCall,
     ToolCallStatus,
 )
-from app.services import audit_service, security
+from app.services import audit_service, run_events, security
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +126,7 @@ async def execute_run(
         run = await _claim_run(session, run_id)
         if run is None:
             return
+        await run_events.publish(session.bind, run_id, "status", status=RunStatus.RUNNING)  # type: ignore[arg-type]
         while True:
             ctx = _RunContext(session=session, llm=llm, run=run)
             try:
@@ -133,6 +134,7 @@ async def execute_run(
                 result = await _run_invocation(ctx, root)
             except AwaitingApproval:
                 if await _pause_run(session, run):
+                    await run_events.publish(session.bind, run_id, "status", status=RunStatus.AWAITING_APPROVAL)  # type: ignore[arg-type]
                     return
                 # Every pending call was decided while this execution was busy
                 # (the run wasn't paused then, so nobody resumed it): carry on,
@@ -212,6 +214,7 @@ async def _finish_run(
         details={"error": error} if error else {},
     )
     await session.commit()
+    await run_events.publish(session.bind, run_id, "status", status=status)  # type: ignore[arg-type]
 
 
 def _describe(exc: Exception) -> str:
@@ -281,13 +284,17 @@ async def _run_invocation(ctx: _RunContext, inv: AgentInvocation) -> str:
         if turns >= max_turns:
             raise AgentError(f"Agent '{agent.name}' exceeded {max_turns} turns")
 
+        await _emit(ctx, "thinking", agent=agent.name)
+        live_text = run_events.TextStream(ctx.session.bind, ctx.run.id, agent.name)  # type: ignore[arg-type]
         response = await ctx.llm.create_message(
             system=await _system_prompt(ctx, agent),
             tools=_tool_definitions(agent, await _tools_for(ctx, agent)),
             messages=inv.messages,
             effort=agent.effort,
             max_tokens=MAX_TOKENS,
+            on_text=live_text.write,
         )
+        await live_text.flush()
         ctx.session.add(
             LLMCall(
                 organization_id=ctx.run.organization_id,
@@ -318,6 +325,7 @@ async def _run_invocation(ctx: _RunContext, inv: AgentInvocation) -> str:
         _append(inv, {"role": "assistant", "content": response.content})
         ctx.session.add(inv)
         await ctx.session.commit()
+        await _emit(ctx, "step", agent=agent.name)
 
 
 def _append(inv: AgentInvocation, message: dict[str, Any]) -> None:
@@ -408,6 +416,11 @@ async def _handle_tool_use(
     return _tool_result(block, output, False)
 
 
+async def _emit(ctx: _RunContext, event: str, **data: Any) -> None:
+    """Tell anyone watching the run page what just happened (see run_events)."""
+    await run_events.publish(ctx.session.bind, ctx.run.id, event, **data)  # type: ignore[arg-type]
+
+
 def _origin(tool_name: str) -> str:
     if tool_name == "search_documents":
         return "a company document"
@@ -490,6 +503,7 @@ async def _request_approval(ctx: _RunContext, call: ToolCall, *, is_new: bool) -
         },
     )
     await ctx.session.commit()
+    await _emit(ctx, "step", agent=call.agent_name)
     raise AwaitingApproval
 
 
@@ -522,6 +536,7 @@ async def _complete_call(
         },
     )
     await ctx.session.commit()
+    await _emit(ctx, "step", agent=call.agent_name)
 
 
 async def _delegate(ctx: _RunContext, parent: AgentInvocation, block: dict[str, Any]) -> str:
@@ -544,6 +559,7 @@ async def _delegate(ctx: _RunContext, parent: AgentInvocation, block: dict[str, 
         )
         ctx.session.add(child)
         await ctx.session.commit()
+        await _emit(ctx, "step", agent=data.agent)
     try:
         return await _run_invocation(ctx, child)
     except AgentError:

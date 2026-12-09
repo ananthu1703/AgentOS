@@ -57,6 +57,14 @@ async def list_runs(
     return (await session.exec(query)).all()
 
 
+async def get_run(session: AsyncSession, organization_id: UUID, run_id: UUID) -> AgentRun | None:
+    return (
+        await session.exec(
+            select(AgentRun).where(AgentRun.id == run_id, AgentRun.organization_id == organization_id)
+        )
+    ).first()
+
+
 async def get_run_detail(
     session: AsyncSession, organization_id: UUID, run_id: UUID
 ) -> RunDetail | None:

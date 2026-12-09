@@ -5,21 +5,35 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { useEffect, useRef } from "react";
 
 import { ApprovalCard, ToolInput } from "@/components/approval-card";
 import { AGENTS, AgentTag, Badge, Card, ErrorNote, MarkdownText, cx } from "@/components/ui";
 import type { RunDetail, SearchResultBlock, ToolCall } from "@/lib/api";
+import { type LiveState, useRunEvents } from "@/lib/live";
 import { useApi } from "@/lib/session";
 
 const ACTIVE = new Set(["queued", "running"]);
 
 export default function RunPage() {
   const { id } = useParams<{ id: string }>();
+  const connected = useRef(false);
   const { data: run, error, mutate } = useApi<RunDetail>(`/runs/${id}`, {
-    // Fast while agents work; slower while waiting (a decision may come from another tab).
+    // Live events drive updates; polling is the fallback (fast while agents work,
+    // slower while waiting, rare while the stream is connected).
     refreshInterval: (data) =>
-      !data || ACTIVE.has(data.status) ? 1000 : data.status === "awaiting_approval" ? 3000 : 0,
+      data && !ACTIVE.has(data.status) && data.status !== "awaiting_approval"
+        ? 0
+        : connected.current
+          ? 5000
+          : data?.status === "awaiting_approval"
+            ? 3000
+            : 1000,
   });
+  const live = useRunEvents(id, () => mutate());
+  useEffect(() => {
+    connected.current = live.connected;
+  }, [live.connected]);
 
   if (error) return <ErrorNote error={error} />;
   if (!run) return <p className="text-slate-400">Loading…</p>;
@@ -67,14 +81,21 @@ export default function RunPage() {
       {run.error && <ErrorNote error={run.error} />}
 
       <section>
-        <h2 className="mb-3 text-sm font-semibold text-slate-900">How the agents worked</h2>
-        <Timeline run={run} />
+        <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-900">
+          How the agents worked
+          {live.connected && ACTIVE.has(run.status) && (
+            <span className="flex items-center gap-1 text-xs font-normal text-emerald-600">
+              <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" /> live
+            </span>
+          )}
+        </h2>
+        <Timeline run={run} live={live} />
       </section>
     </div>
   );
 }
 
-function Timeline({ run }: { run: RunDetail }) {
+function Timeline({ run, live }: { run: RunDetail; live: LiveState }) {
   // Depth of each agent conversation: orchestrator 0, specialists 1.
   const byId = new Map(run.invocations.map((i) => [i.id, i]));
   const depth = (invocationId: string): number => {
@@ -96,13 +117,39 @@ function Timeline({ run }: { run: RunDetail }) {
             <TimelineStep call={call} waiting={run.status === "awaiting_approval"} />
           </li>
         ))}
-        {working && (
-          <li className="flex items-center gap-2 text-sm text-slate-400">
-            <span className="size-2 animate-pulse rounded-full bg-indigo-500" /> Agents are working…
-          </li>
-        )}
+        {working && <LiveStep live={live} />}
       </ol>
     </Card>
+  );
+}
+
+/** What's happening right now, from the live event stream. */
+function LiveStep({ live }: { live: LiveState }) {
+  if (live.writing) {
+    return (
+      <li className="space-y-2">
+        <p className="flex items-center gap-2 text-sm">
+          <AgentTag name={live.writing.agent} />
+          <span className="text-slate-600">is writing</span>
+        </p>
+        <div className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+          <MarkdownText>{live.writing.text}</MarkdownText>
+          <span className="inline-block h-4 w-1.5 animate-pulse bg-indigo-500" aria-label="writing" />
+        </div>
+      </li>
+    );
+  }
+  return (
+    <li className="flex items-center gap-2 text-sm text-slate-400">
+      <span className="size-2 animate-pulse rounded-full bg-indigo-500" />
+      {live.thinking ? (
+        <>
+          <AgentTag name={live.thinking} /> <span>is thinking…</span>
+        </>
+      ) : (
+        "Agents are working…"
+      )}
+    </li>
   );
 }
 

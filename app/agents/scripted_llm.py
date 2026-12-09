@@ -22,7 +22,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.agents.definitions import AGENTS, DELEGATE_TOOL_NAME
-from app.agents.llm import Effort, LLMResponse
+from app.agents.llm import Effort, LLMResponse, TextCallback
 from app.services import security
 
 MODEL_NAME = "scripted-demo"
@@ -52,6 +52,7 @@ class ScriptedLLM:
         messages: Messages,
         effort: Effort,
         max_tokens: int,
+        on_text: TextCallback | None = None,  # scripted answers arrive whole
     ) -> LLMResponse:
         # The runtime may append to a prompt (e.g. the orchestrator's MCP tool list).
         agent = next(name for prompt, name in self._agent_by_prompt.items() if system.startswith(prompt))
