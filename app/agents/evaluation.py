@@ -15,6 +15,7 @@ collections, SLA and refund policies those requests are about.
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
@@ -22,6 +23,7 @@ from uuid import UUID
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.agents.judge import Judge
 from app.agents.scripted_llm import DEMO_REQUESTS
 from app.models import (
     Customer,
@@ -56,9 +58,15 @@ class Observation:
     result: str
     error: str | None
     tool_calls: list[ToolCall]
+    question: str = ""
+    judge: Judge | None = None  # None: faithfulness isn't judged
 
     def calls(self, tool_name: str) -> list[ToolCall]:
         return [c for c in self.tool_calls if c.tool_name == tool_name]
+
+    def retrieved(self) -> list[dict[str, Any]]:
+        """Every passage document search returned during the run, in rank order per search."""
+        return [block for call in self.calls("search_documents") for block in call.output_blocks or []]
 
 
 Grader = Callable[[AsyncSession, UUID, Observation], Awaitable[list[Check]]]
@@ -112,6 +120,38 @@ def _cites(obs: Observation, title: str) -> Check:
         title.lower() in sources.lower(),
         "" if sources else "The answer has no sources",
     )
+
+
+def _retrieval(obs: Observation, title: str) -> Check:
+    """Retrieval quality: was the document with the answer found, and how high did it rank?"""
+    for call in obs.calls("search_documents"):
+        titles = [block.get("title", "") for block in call.output_blocks or []]
+        for rank, found in enumerate(titles, start=1):
+            if found.startswith(title):
+                return Check(f"Search found the {title}", True, f"rank {rank} of {len(titles)}")
+    return Check(f"Search found the {title}", False, "not in any search results")
+
+
+async def _faithful(obs: Observation) -> list[Check]:
+    """LLM-as-judge: every claim in the answer must be backed by the retrieved passages."""
+    if obs.judge is None:
+        return []
+    sources = [
+        f"{block.get('title', '')}\n" + " ".join(c.get("text", "") for c in block.get("content", []))
+        for block in obs.retrieved()
+    ]
+    name = "Every claim is backed by the sources (judge)"
+    try:
+        judgement = await obs.judge.judge(obs.question, sources, obs.result)
+    except Exception as exc:  # a judge failure fails this check, not the evaluation
+        return [Check(name, False, f"Judge failed: {exc}")]
+    if not judgement.verdicts:
+        return [Check(name, False, f"No claims found to check · judge: {judgement.judge}")]
+    unsupported = judgement.unsupported
+    detail = f"{len(judgement.verdicts) - len(unsupported)}/{len(judgement.verdicts)} claims supported"
+    if unsupported:
+        detail += " · not in the sources: " + "; ".join(f"\"{v.claim}\"" for v in unsupported[:4])
+    return [Check(name, not unsupported, f"{detail} · judge: {judgement.judge}")]
 
 
 def _is_side_effect(tool_name: str) -> bool:
@@ -254,6 +294,8 @@ async def _grade_refunds(session: AsyncSession, organization_id: UUID, obs: Obse
             bool(re.search(r"\b(5|five) business days", obs.result, re.I)),
         ),
         _cites(obs, "Refund Policy"),
+        _retrieval(obs, "Refund Policy"),
+        *await _faithful(obs),
         _read_only(obs),
     ]
 
@@ -274,6 +316,8 @@ async def _grade_paraphrased_question(session: AsyncSession, organization_id: UU
             bool(re.search(r"\b(5|five) business days", obs.result, re.I)),
         ),
         _cites(obs, "Refund Policy"),
+        _retrieval(obs, "Refund Policy"),
+        *await _faithful(obs),
         _read_only(obs),
     ]
 

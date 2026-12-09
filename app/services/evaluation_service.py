@@ -18,7 +18,9 @@ from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.agents.evaluation import CASES, Check, EvalCase, Observation
+from app.agents.judge import Judge, LexicalJudge, LLMJudge
 from app.agents.llm import LLMClient
+from app.agents.scripted_llm import ScriptedLLM
 from app.agents.runtime import execute_run
 from app.models import (
     ActorType,
@@ -145,6 +147,8 @@ async def _run_case(
             result=unicodedata.normalize("NFKC", run.result or ""),
             error=run.error,
             tool_calls=list(calls),
+            question=case.request,
+            judge=_judge_for(llm),
         )
         error = None
         try:
@@ -200,6 +204,11 @@ async def _reject_pending(session: AsyncSession, organization_id: UUID, run_id: 
             session, organization_id, call_id, user_id, approve=False, comment=REJECTION_COMMENT
         )
     return True
+
+
+def _judge_for(llm: LLMClient) -> Judge:
+    """The model that runs the agents also judges them; scripted mode uses a word-overlap stand-in."""
+    return LexicalJudge() if isinstance(llm, ScriptedLLM) else LLMJudge(llm)
 
 
 def _check_json(check: Check) -> dict[str, object]:

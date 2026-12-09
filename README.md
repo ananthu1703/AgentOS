@@ -122,6 +122,14 @@ stateDiagram-v2
   breach the SLA), so the same suite works for the scripted demo and for real Claude, and keeps
   working as the data changes (`app/agents/evaluation.py`). A deliberately bad run is part of
   the tests, to prove the graders catch violations.
+- **LLM-as-judge for hallucinations.** Rule checks confirm the right facts are present, but
+  can't see an answer that *adds* things the documents never said. For document questions, a
+  judge reads the answer claim by claim against the passages search actually returned and
+  lists anything unsupported, using structured output (a `record_verdicts` tool call). The
+  model that runs the agents is the judge; scripted mode and CI use a deterministic word-overlap
+  stand-in (`app/agents/judge.py`). Retrieval is scored too: was the right document found, and
+  at what rank. On a real Groq answer, the judge flagged 4 of 9 claims (an invented request
+  process and fee rules) that the rule checks had passed.
 - **Multi-tenant from day one.** Every request names an organization (`X-Organization-ID`)
   and is checked against the user's membership and role (`member` < `approver` < `admin`).
 - **One interface for every model.** The runtime only talks to `LLMClient`. Claude, Groq,
@@ -177,12 +185,13 @@ Chat Completions format and back, so the runtime and agents don't change. They h
 structured citations: search results are sent as numbered passages and the model lists its
 sources as text.
 
-**Evaluation scores so far** (the suite now has 5 cases and 26 checks, including a policy
-question asked in other words that only semantic search can answer):
+**Evaluation scores so far** (the suite now has 5 cases and 30 checks, including a policy
+question asked in other words that only semantic search can answer, retrieval rank, and an
+LLM-as-judge faithfulness check):
 
 | Model | Cases | Checks | Notes |
 |---|---|---|---|
-| Scripted demo | 5/5 | 26/26 | Baseline: the scripts follow the policies exactly |
+| Scripted demo | 5/5 | 30/30 | Baseline: the scripts follow the policies exactly (judged by the word-overlap stand-in) |
 | Groq `openai/gpt-oss-120b` (free tier) | 0–1/4 | 15–17/22 | Measured on the earlier 4-case suite, 3 runs. Answers policy questions well (also the paraphrased one), but can add details the policy doesn't contain. Typical misses: a duplicate or missing reminder, misreading the SLA's escalation rules, no overdue total |
 | Claude | – | – | Not run yet |
 
@@ -200,6 +209,7 @@ question asked in other words that only semantic search can answer):
 | `app/agents/scripted_llm.py` | Scripted demo mode |
 | `app/agents/openai_compat.py` | Adapter for OpenAI-compatible providers (Groq, Gemini) |
 | `app/agents/evaluation.py` | Evaluation test cases and their graders |
+| `app/agents/judge.py` | LLM-as-judge: checks each claim of an answer against the sources |
 | `alembic/` | Database migrations |
 | `tests/` | pytest suite, run against a real Postgres |
 | `frontend/` | Next.js app ([its README](frontend/README.md) explains each file) |
