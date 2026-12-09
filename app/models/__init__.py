@@ -13,6 +13,7 @@ from app.models.agent import (
     ToolCall,
     ToolCallStatus,
 )
+from app.models.api_key import ApiKey
 from app.models.audit import ActorType, AuditEvent
 from app.models.business import (
     AnalystScope,
@@ -40,6 +41,7 @@ __all__ = [
     "ToolCall",
     "ToolCallStatus",
     "ActorType",
+    "ApiKey",
     "AnalystScope",
     "AuditEvent",
     "Customer",

@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
+from starlette.routing import Route
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -12,6 +13,7 @@ from app.agents.llm import AnthropicLLM, LLMClient
 from app.agents.openai_compat import OpenAICompatibleLLM
 from app.agents.scripted_llm import ScriptedLLM
 from app.api import (
+    api_keys,
     approvals,
     audit,
     auth,
@@ -31,6 +33,7 @@ from app.config import get_settings
 from app.observability import flush as flush_traces
 from app.observability import setup_tracing
 from app.db import create_engine, create_session_factory
+from app.mcp_server import MCP_PATH, build_mcp_server, forward_to_mcp, mcp_http_app
 from app.services import document_service
 from app.services.errors import ConflictError, NotFoundError, ServiceError
 
@@ -57,7 +60,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Documents uploaded before semantic search existed get their embeddings in
     # the background; keyword search covers them in the meantime.
     backfill = asyncio.create_task(_backfill_embeddings(app.state.session_factory))
-    yield
+    # AgentOS as an MCP server. Built per startup: its session manager can run only
+    # once per instance, and a mounted sub-app's own startup doesn't run.
+    mcp = build_mcp_server(app)
+    app.state.mcp_app = mcp_http_app(mcp, app)
+    async with mcp.session_manager.run():
+        yield
     backfill.cancel()
     flush_traces()
     await engine.dispose()
@@ -99,3 +107,9 @@ app.include_router(evaluations.router)
 app.include_router(monitoring.router)
 app.include_router(audit.router)
 app.include_router(demo.router)
+app.include_router(api_keys.router)
+
+# AgentOS as an MCP server (see app/mcp_server.py), under /api so it's also
+# reachable through the frontend's /api proxy.
+app.router.routes.append(Route(MCP_PATH, forward_to_mcp, methods=["GET", "POST", "DELETE"]))
+app.mount(MCP_PATH, forward_to_mcp)

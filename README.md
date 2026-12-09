@@ -171,6 +171,15 @@ stateDiagram-v2
   trace goes from the click to the last tool call. A run that waits for approval is one trace
   before the pause and one after; a pause isn't marked as an error. Try it with
   `docker compose --profile tracing up -d` (Jaeger UI on http://localhost:16686).
+- **MCP in both directions.** AgentOS *uses* MCP servers (a CRM, ticketing) and *is* one:
+  Claude Code, Cursor or any MCP client can connect to `/api/mcp` (Streamable HTTP) and get four
+  tools: `ask_agentos`, `get_run`, `search_documents`, `list_pending_approvals`. Clients
+  authenticate with per-organization **API keys** (stored only as SHA-256 hashes, revocable,
+  created in Integrations), and runs started from MCP are normal, audited AgentOS runs. On
+  purpose, MCP clients **can't approve actions**: a person approves in AgentOS, so an AI client
+  can't sign off on its own agents' work. Stateless mode (each request carries its key) and
+  DNS-rebinding protection (allowed hosts) are on. Static keys suit server-to-server use; OAuth
+  would be the next step for public multi-user clients.
 - **Multi-tenant from day one.** Every request names an organization (`X-Organization-ID`)
   and is checked against the user's membership and role (`member` < `approver` < `admin`).
 - **One interface for every model.** The runtime only talks to `LLMClient`. Claude, Groq,
@@ -254,6 +263,7 @@ LLM-as-judge faithfulness check, and two prompt-injection red-team cases):
 | `app/observability.py` | OpenTelemetry tracing: GenAI spans, database exporter, optional OTLP export |
 | `app/services/run_events.py` | Live run events over PostgreSQL LISTEN/NOTIFY |
 | `app/services/security.py` | Prompt-injection detection |
+| `app/mcp_server.py` | AgentOS as an MCP server: tools, API key auth |
 | `alembic/` | Database migrations |
 | `tests/` | pytest suite, run against a real Postgres |
 | `frontend/` | Next.js app ([its README](frontend/README.md) explains each file) |
@@ -329,6 +339,17 @@ Interactive docs: http://localhost:8000/docs.
   `http://127.0.0.1:8765/mcp` (customer notes and activity logging, matching the demo data).
   Connect it in Integrations as `crm`, then ask for example *"What do our CRM notes say about
   Contoso?"*. Needs a real model (`claude` or `groq`): the scripted mode never calls MCP tools.
+
+### AgentOS as an MCP server
+
+1. An admin creates a key: Integrations → **Use AgentOS from other AI apps**, or
+   `POST /api/v1/api-keys` `{"name": "Claude Code"}` (the key is returned once).
+2. Connect a client, e.g. Claude Code:
+   `claude mcp add --transport http agentos http://localhost:3000/api/mcp --header "Authorization: Bearer agentos_..."`
+3. Ask it: *"Ask AgentOS which invoices are overdue."* Proposed actions show up in AgentOS for approval.
+
+Set `PUBLIC_APP_URL` (links in tool answers) and `MCP_ALLOWED_HOSTS` (accepted `Host` headers)
+when hosting.
 
 ### Database changes
 

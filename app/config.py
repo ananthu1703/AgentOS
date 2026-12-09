@@ -44,6 +44,12 @@ class Settings(BaseSettings):
     rerank_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
     model_cache_dir: str = "~/.cache/agentos/models"
 
+    # Where people open the AgentOS app (links in MCP tool answers, e.g. "approve here").
+    public_app_url: str = "http://localhost:3000"
+    # Host headers the MCP endpoint (/api/mcp) accepts: DNS-rebinding protection.
+    # Add your domain when hosting, e.g. ["agentos.example.com"].
+    mcp_allowed_hosts: list[str] = ["localhost:*", "127.0.0.1:*"]
+
     # Fernet key for secrets stored in the database (MCP server credentials).
     # Generate: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
     secrets_encryption_key: SecretStr | None = None

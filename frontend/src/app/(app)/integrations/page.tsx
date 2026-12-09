@@ -7,6 +7,7 @@ import { useState } from "react";
 
 import { Badge, Button, Card, Empty, ErrorNote, PageHeader, formatTime } from "@/components/ui";
 import type { McpServer, McpTool } from "@/lib/api";
+import { McpServerAccess } from "@/components/mcp-server-access";
 import { useApi, useSession } from "@/lib/session";
 
 export default function IntegrationsPage() {
@@ -18,7 +19,7 @@ export default function IntegrationsPage() {
     <div className="mx-auto max-w-4xl space-y-6">
       <PageHeader
         title="Integrations"
-        description="Connect MCP servers (Model Context Protocol) to give the Workflow agent new tools, such as a CRM or ticketing system."
+        description="MCP (Model Context Protocol) both ways: connect external tools to the agents, and let other AI apps use AgentOS."
       />
       {!isAdmin ? (
         <Card><Empty>Only admins can manage integrations.</Empty></Card>
@@ -33,6 +34,7 @@ export default function IntegrationsPage() {
             </ul>
           </Card>
           <AddServer onAdded={() => mutate()} />
+          <McpServerAccess />
         </>
       )}
     </div>

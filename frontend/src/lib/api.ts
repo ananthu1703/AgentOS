@@ -162,6 +162,20 @@ export interface McpServer {
   created_at: string;
 }
 
+export interface ApiKey {
+  id: string;
+  name: string;
+  prefix: string;
+  user_id: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+export interface ApiKeyCreated extends ApiKey {
+  key: string;
+}
+
 export interface McpTool {
   name: string;
   remote_name: string;
