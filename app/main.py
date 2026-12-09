@@ -27,6 +27,7 @@ from app.api import (
     monitoring,
     runs,
     tasks,
+    transcriptions,
     users,
 )
 from app.config import get_settings
@@ -108,6 +109,7 @@ app.include_router(monitoring.router)
 app.include_router(audit.router)
 app.include_router(demo.router)
 app.include_router(api_keys.router)
+app.include_router(transcriptions.router)
 
 # AgentOS as an MCP server (see app/mcp_server.py), under /api so it's also
 # reachable through the frontend's /api proxy.

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { Badge, Button, Card, Empty, ErrorNote, PageHeader, formatTime } from "@/components/ui";
+import { VoiceInput } from "@/components/voice-input";
 import type { Customer, Run } from "@/lib/api";
 import { useApi, useSession } from "@/lib/session";
 
@@ -91,9 +92,13 @@ export default function ConsolePage() {
           />
           <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-3">
             <p className="text-xs text-slate-400">⌘ + Enter to run</p>
-            <Button type="submit" disabled={busy || !text.trim()}>
-              {busy ? "Starting…" : "Run agents"}
-            </Button>
+            <span className="flex items-center gap-2">
+              {/* The transcript fills the box; the user checks it, then presses Run. */}
+              <VoiceInput onText={(spoken) => setText((current) => (current.trim() ? `${current.trim()} ${spoken}` : spoken))} />
+              <Button type="submit" disabled={busy || !text.trim()}>
+                {busy ? "Starting…" : "Run agents"}
+              </Button>
+            </span>
           </div>
         </form>
       </Card>

@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     agent_model: str = "claude-opus-5-5"
     groq_api_key: SecretStr | None = None
     groq_model: str = "openai/gpt-oss-120b"
+    # Voice input (speech to text) uses Groq's hosted Whisper whenever GROQ_API_KEY is set.
+    transcription_model: str = "whisper-large-v3-turbo"
     gemini_api_key: SecretStr | None = None
     gemini_model: str = "gemini-2.5-flash"
     # Safety limit: max Claude responses per agent invocation.

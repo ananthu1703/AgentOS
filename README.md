@@ -180,6 +180,13 @@ stateDiagram-v2
   can't sign off on its own agents' work. Stateless mode (each request carries its key) and
   DNS-rebinding protection (allowed hosts) are on. Static keys suit server-to-server use; OAuth
   would be the next step for public multi-user clients.
+- **Voice input.** A mic button on the Agent console records a short request in the browser,
+  Whisper (`whisper-large-v3-turbo` on Groq) turns it into text, and the text goes into the
+  request box: **the user checks it and presses Run**, so a misheard word never starts agents
+  on its own. Whisper invents a stock phrase ("Thank you.") for silence, and the hosted model's
+  no-speech score stays at 0.0, so silence is caught twice: the browser measures loudness
+  before uploading, and the server drops Whisper's known silence phrases. Groq meters this in
+  seconds of audio, not chat tokens; recordings are capped at 30 seconds and not stored.
 - **Multi-tenant from day one.** Every request names an organization (`X-Organization-ID`)
   and is checked against the user's membership and role (`member` < `approver` < `admin`).
 - **One interface for every model.** The runtime only talks to `LLMClient`. Claude, Groq,
@@ -264,6 +271,7 @@ LLM-as-judge faithfulness check, and two prompt-injection red-team cases):
 | `app/services/run_events.py` | Live run events over PostgreSQL LISTEN/NOTIFY |
 | `app/services/security.py` | Prompt-injection detection |
 | `app/mcp_server.py` | AgentOS as an MCP server: tools, API key auth |
+| `app/services/transcription_service.py` | Voice input: speech to text with Whisper |
 | `alembic/` | Database migrations |
 | `tests/` | pytest suite, run against a real Postgres |
 | `frontend/` | Next.js app ([its README](frontend/README.md) explains each file) |
