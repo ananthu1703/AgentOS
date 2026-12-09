@@ -180,7 +180,7 @@ async def decide_tool_call(
     call.decision_comment = comment
     session.add(call)
 
-    run = await session.get(AgentRun, call.run_id, with_for_update=True)
+    run = await session.get(AgentRun, call.run_id, with_for_update={"key_share": True})  # see runtime.RUN_LOCK
     assert run is not None
     if run.status == RunStatus.AWAITING_APPROVAL:
         run.status = RunStatus.QUEUED

@@ -171,7 +171,7 @@ async def _pause_run(session: AsyncSession, run: AgentRun) -> bool:
     either commits first (and is seen here) or waits and then sees the run
     paused (and queues it). Either way the run can't stall or run twice.
     """
-    await session.refresh(run, with_for_update=True)
+    await session.refresh(run, with_for_update=RUN_LOCK)
     pending = await session.exec(
         select(ToolCall.id)
         .where(ToolCall.run_id == run.id, ToolCall.status == ToolCallStatus.PENDING_APPROVAL)
@@ -186,10 +186,17 @@ async def _pause_run(session: AsyncSession, run: AgentRun) -> bool:
     return True
 
 
+# Locks on a run row are FOR NO KEY UPDATE, not FOR UPDATE: we only change its status.
+# Inserting rows that reference a run (trace spans, from the exporter's thread) takes a
+# KEY SHARE lock on it, which FOR UPDATE conflicts with, and the claim's SKIP LOCKED
+# would then skip the run, leaving it queued forever.
+RUN_LOCK = {"key_share": True}
+
+
 async def _claim_run(session: AsyncSession, run_id: UUID) -> AgentRun | None:
     # Row lock + status check: if two resumes race, only one proceeds.
     result = await session.exec(
-        select(AgentRun).where(AgentRun.id == run_id).with_for_update(skip_locked=True)
+        select(AgentRun).where(AgentRun.id == run_id).with_for_update(skip_locked=True, **RUN_LOCK)
     )
     run = result.first()
     if run is None or run.status != RunStatus.QUEUED:

@@ -92,3 +92,39 @@ def test_traces_are_private_to_the_organization(client: TestClient, admin: Accou
     finished = run(client, admin)
     other = make_account("other@globex.example.com", "Globex")
     assert client.get(f"/api/v1/runs/{finished['id']}/trace", headers=other.headers).status_code == 404
+
+
+def test_a_run_is_claimed_while_spans_reference_it(client: TestClient, admin: Account) -> None:
+    """Regression: inserting rows that reference a run (trace spans, from the exporter's
+    thread) takes a key-share lock on it; claiming the run must not skip it then."""
+    import asyncio
+    from uuid import UUID
+
+    import asyncpg
+
+    from app.agents.runtime import execute_run
+    from app.schemas.run import RunCreate
+    from app.services import run_service
+    from tests.conftest import _TEST_DSN
+
+    llm = FakeLLM()
+    llm.script("orchestrator", text("Done."))
+    session_factory = client.app.state.session_factory  # type: ignore[attr-defined]
+
+    async def claim_while_locked() -> str:
+        async with session_factory() as session:
+            run = await run_service.create_run(session, UUID(admin.org_id), UUID(admin.user_id), RunCreate(request="Hi"))
+        exporter = await asyncpg.connect(_TEST_DSN)
+        try:
+            transaction = exporter.transaction()
+            await transaction.start()
+            # What a foreign-key check does while the exporter inserts a span for this run.
+            await exporter.execute("SELECT 1 FROM agent_runs WHERE id = $1 FOR KEY SHARE", run.id)
+            await asyncio.wait_for(execute_run(run.id, session_factory, llm), timeout=10)
+            await transaction.rollback()
+        finally:
+            await exporter.close()
+        async with session_factory() as session:
+            return (await run_service.get_run(session, UUID(admin.org_id), run.id)).status  # type: ignore[union-attr]
+
+    assert client.portal.call(claim_while_locked) == "completed"  # type: ignore[union-attr]
