@@ -1,9 +1,12 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.agents.llm import AnthropicLLM, LLMClient
 from app.agents.openai_compat import OpenAICompatibleLLM
@@ -26,6 +29,7 @@ from app.api import (
 )
 from app.config import get_settings
 from app.db import create_engine, create_session_factory
+from app.services import document_service
 from app.services.errors import ConflictError, NotFoundError, ServiceError
 
 logger = logging.getLogger(__name__)
@@ -47,8 +51,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         llm = OpenAICompatibleLLM(settings, settings.llm_provider)
         logger.info("LLM_PROVIDER=%s", settings.llm_provider)
     app.state.llm = llm  # tests replace this with a fake
+    # Documents uploaded before semantic search existed get their embeddings in
+    # the background; keyword search covers them in the meantime.
+    backfill = asyncio.create_task(_backfill_embeddings(app.state.session_factory))
     yield
+    backfill.cancel()
     await engine.dispose()
+
+
+async def _backfill_embeddings(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    try:
+        if done := await document_service.backfill_embeddings(session_factory):
+            logger.info("Embedded %d document passages for semantic search", done)
+    except Exception:
+        logger.exception("Embedding backfill failed; semantic search skips passages without embeddings")
 
 
 app = FastAPI(title="AgentOS API", version="0.1.0", lifespan=lifespan)

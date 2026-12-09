@@ -182,7 +182,7 @@ _SCENARIOS: list[tuple[tuple[str, ...], Plan]] = [
     (("ticket", "sla", "support"), _tickets_plan),
     (("overdue", "follow up", "follow-up", "remind", "collect"), _collections_plan),
     (("receivable", "report", "revenue"), _receivables_plan),
-    (("policy", "policies", "refund", "document", "what does"), _question_plan),
+    (("policy", "policies", "refund", "document", "what does", "money back", "billed twice"), _question_plan),
 ]
 
 _UNSUPPORTED = (
@@ -342,18 +342,25 @@ def _statements(passage: str) -> list[str]:
     return [re.sub(r"^(?:\d+\.|-)\s+", "", item) for item in items]
 
 
-def _cited_answer(search_results: list[Block], query: str) -> list[Block]:
-    """Quote the statements that best match the query, each cited to its passage."""
-    terms = _stems(query)
-    candidates = [
-        (len(terms & _stems(statement)), index, statement)
-        for index, result in enumerate(search_results)
-        for statement in _statements(result["content"][0]["text"])
-    ]
-    best = max((score for score, _, _ in candidates), default=0)
-    if best == 0:
-        return [_text("The documents I found don't answer this question.")]
-    chosen = [c for c in candidates if c[0] >= min(2, best)][:6]
+def _cited_answer(search_results: list[Block], query: str, *, best_passage: bool = False) -> list[Block]:
+    """Quote the statements that best match the query, each cited to its passage.
+
+    With `best_passage`, quote the top-ranked passage instead: for questions in the
+    user's own words, the search ranking (by meaning) is better than word overlap.
+    """
+    if best_passage:
+        chosen = [(0, 0, s) for s in _statements(search_results[0]["content"][0]["text"])][:6]
+    else:
+        terms = _stems(query)
+        candidates = [
+            (len(terms & _stems(statement)), index, statement)
+            for index, result in enumerate(search_results)
+            for statement in _statements(result["content"][0]["text"])
+        ]
+        best = max((score for score, _, _ in candidates), default=0)
+        if best == 0:
+            return [_text("The documents I found don't answer this question.")]
+        chosen = [c for c in candidates if c[0] >= min(2, best)][:6]
     blocks = [_text("Here is what our documents say:")]
     for _, index, statement in chosen:
         result = search_results[index]
@@ -372,14 +379,16 @@ def _cited_answer(search_results: list[Block], query: str) -> list[Block]:
 def _research(messages: Messages) -> list[Block]:
     question = _task(messages)
     lowered = question.lower()
-    query = next((q for words, q in _SEARCHES if any(w in lowered for w in words)), question)
+    known = next((q for words, q in _SEARCHES if any(w in lowered for w in words)), None)
+    # Other questions are searched as asked: hybrid search finds them by meaning.
+    query = known or question
     results = _results(messages, last_turn_only=True)
     if not results:
         return [_tool_use("toolu_research_0", "search_documents", {"query": query})]
     content = results[0]["content"]
     if results[0].get("is_error") or isinstance(content, str):
         return [_text(f"The documents don't answer this question ({_result_text(results[0])}).")]
-    return _cited_answer(content, query)
+    return _cited_answer(content, query, best_passage=known is None)
 
 
 # --- Workflow ----------------------------------------------------------------------------

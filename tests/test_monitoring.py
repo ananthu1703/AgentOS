@@ -39,7 +39,7 @@ def test_summary_counts_runs_usage_tools_and_approvals(client: TestClient, admin
     }
     assert len(summary["daily"]) == 8  # today and the 7 days before
     assert summary["daily"][-1]["runs"] == 2
-    assert summary["latest_evaluation"]["cases_passed"] == 4
+    assert summary["latest_evaluation"]["cases_passed"] == summary["latest_evaluation"]["cases_total"]
 
 
 def test_empty_organization(client: TestClient, admin: Account) -> None:

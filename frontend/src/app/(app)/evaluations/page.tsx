@@ -53,7 +53,7 @@ export default function EvaluationsPage() {
       {history.data?.length === 0 && (
         <Card>
           <Empty>
-            No evaluations yet. Each one runs 4 test requests (collections, a policy question, SLA tickets and a
+            No evaluations yet. Each one runs a set of test requests (collections, policy questions, SLA tickets, a
             receivables report) and checks the agents&apos; work against the policies and the database.
           </Empty>
         </Card>

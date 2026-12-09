@@ -39,7 +39,7 @@ def test_scripted_agents_pass_every_case(client: TestClient, seeded: Account) ->
     }
     assert failures == {}
     assert result["status"] == "completed"
-    assert result["cases_passed"] == result["cases_total"] == 4
+    assert result["cases_passed"] == result["cases_total"] == len(evaluation.CASES)
     assert result["model"] == "scripted-demo"
     collections = result["results"][0]
     assert {c["name"] for c in collections["checks"]} >= {

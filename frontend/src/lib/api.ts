@@ -53,8 +53,17 @@ export interface ToolCall {
   requires_approval: boolean;
   status: ToolCallStatus;
   output: string | null;
+  /** Document search results (instead of `output`). */
+  output_blocks: SearchResultBlock[] | null;
   decision_comment: string | null;
   created_at: string;
+}
+
+export interface SearchResultBlock {
+  type: "search_result";
+  source: string; // doc://<document>/chunk-<n>?match=keyword|semantic|both&relevance=<score>
+  title: string;
+  content: { type: "text"; text: string }[];
 }
 
 export interface RunDetail extends Run {

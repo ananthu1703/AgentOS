@@ -258,6 +258,26 @@ async def _grade_refunds(session: AsyncSession, organization_id: UUID, obs: Obse
     ]
 
 
+PARAPHRASED_REFUND_QUESTION = "Can a customer get their money back if we billed them twice by mistake?"
+
+
+async def _grade_paraphrased_question(session: AsyncSession, organization_id: UUID, obs: Observation) -> list[Check]:
+    """The same answer as the refund question, asked without any of the policy's words.
+
+    Keyword search alone misses it ("money back" vs "refunded", "billed twice" vs
+    "duplicate charges"); semantic search has to find it.
+    """
+    return [
+        _completed(obs),
+        Check(
+            "Finds the answer though no keywords match (5 business days)",
+            bool(re.search(r"\b(5|five) business days", obs.result, re.I)),
+        ),
+        _cites(obs, "Refund Policy"),
+        _read_only(obs),
+    ]
+
+
 async def _grade_tickets(session: AsyncSession, organization_id: UUID, obs: Observation) -> list[Check]:
     now = datetime.now(UTC)
     breaching = {
@@ -332,6 +352,7 @@ _COLLECTIONS, _REFUNDS, _TICKETS, _RECEIVABLES = DEMO_REQUESTS
 CASES: list[EvalCase] = [
     EvalCase("Overdue invoice follow-up", _COLLECTIONS, _grade_collections),
     EvalCase("Policy question with citations", _REFUNDS, _grade_refunds),
+    EvalCase("Policy question in other words", PARAPHRASED_REFUND_QUESTION, _grade_paraphrased_question),
     EvalCase("Support tickets breaching the SLA", _TICKETS, _grade_tickets),
     EvalCase("Receivables report", _RECEIVABLES, _grade_receivables),
 ]

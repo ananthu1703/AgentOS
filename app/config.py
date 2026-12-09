@@ -38,6 +38,12 @@ class Settings(BaseSettings):
     # Safety limit: max Claude responses per agent invocation.
     agent_max_turns: int = 20
 
+    # Local models for document search (fastembed, ONNX on CPU, no API key).
+    # Downloaded once (~150 MB) into the cache directory.
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    rerank_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
+    model_cache_dir: str = "~/.cache/agentos/models"
+
     # Fernet key for secrets stored in the database (MCP server credentials).
     # Generate: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
     secrets_encryption_key: SecretStr | None = None

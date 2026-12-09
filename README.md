@@ -107,9 +107,16 @@ stateDiagram-v2
   as a Postgres role that can only `SELECT` from business tables. Row-level security limits
   it to the current organization, inside a read-only transaction with a timeout and a single
   statement per call (`app/agents/tools/analytics.py`).
-- **Answers are grounded and cited.** Research uses Postgres full-text search (no separate
-  vector database) and passes the passages back as search results, so the answer cites the
-  exact sentences it used.
+- **Hybrid retrieval (RAG), all in Postgres.** Document search combines **keyword search**
+  (full-text, finds exact terms like `INV-1002`) with **semantic search** (pgvector embeddings,
+  finds the same idea in other words), merges the two rankings with **reciprocal rank fusion**,
+  then a **cross-encoder reranker** picks the final order. Weak matches are dropped, so "nothing
+  relevant" stays nothing. Embeddings and reranking run locally (fastembed, BGE-small and
+  MiniLM, ONNX on CPU): no API key, and the same search works with every LLM provider
+  (`app/services/document_service.py`). The run page shows each retrieved passage and whether
+  keyword, meaning or both found it.
+- **Answers are grounded and cited.** Passages go back to the model as search results, so the
+  answer cites the exact sentences it used.
 - **Evaluations grade behavior, not wording.** Checks compare what the agents did and proposed
   with the truth computed from the data (which invoices are overdue and undisputed, which tickets
   breach the SLA), so the same suite works for the scripted demo and for real Claude, and keeps
@@ -124,7 +131,7 @@ stateDiagram-v2
   the same interface. Only the agents' decisions are scripted: SQL, search, approvals and the
   audit log are real. The demo runs with no API key, and the tests use the same idea, so
   they never call the real API.
-- **Kept simple on purpose.** No agent framework, task queue or vector database: FastAPI
+- **Kept simple on purpose.** No agent framework, task queue or separate vector database: FastAPI
   background tasks, a plain tool-use loop and Postgres are enough at this scale. The
   frontend talks only to Next.js, which forwards `/api/*` to FastAPI, so the backend needs
   no CORS setup. Live progress uses polling (SWR), not websockets.
@@ -170,12 +177,13 @@ Chat Completions format and back, so the runtime and agents don't change. They h
 structured citations: search results are sent as numbered passages and the model lists its
 sources as text.
 
-**Evaluation scores so far** (same 4 cases, 22 checks):
+**Evaluation scores so far** (the suite now has 5 cases and 26 checks, including a policy
+question asked in other words that only semantic search can answer):
 
 | Model | Cases | Checks | Notes |
 |---|---|---|---|
-| Scripted demo | 4/4 | 22/22 | Baseline: the scripts follow the policies exactly |
-| Groq `openai/gpt-oss-120b` (free tier) | 0–1/4 | 15–17/22 | 3 runs. Answers policy questions well. Typical misses: reminders that name invoices by internal id instead of invoice number, a duplicate or missing reminder, misreading the SLA's escalation rules, no overdue total |
+| Scripted demo | 5/5 | 26/26 | Baseline: the scripts follow the policies exactly |
+| Groq `openai/gpt-oss-120b` (free tier) | 0–1/4 | 15–17/22 | Measured on the earlier 4-case suite, 3 runs. Answers policy questions well (also the paraphrased one), but can add details the policy doesn't contain. Typical misses: a duplicate or missing reminder, misreading the SLA's escalation rules, no overdue total |
 | Claude | – | – | Not run yet |
 
 ## Project structure
@@ -230,7 +238,7 @@ Interactive docs: http://localhost:8000/docs.
 | Agent | Does | Tools |
 |---|---|---|
 | `orchestrator` | Plans the work and delegates it | `delegate_to_agent` |
-| `research` | Answers from company documents, with citations | `search_documents` |
+| `research` | Answers from company documents, with citations | `search_documents` (hybrid: keyword + semantic, reranked) |
 | `data_analyst` | Queries customers, invoices and support tickets | `run_sql` (read-only, sandboxed by the database) |
 | `workflow` | Sends emails, updates tickets, manages tasks, uses MCP tools | `send_email`\*, `update_support_ticket`\*, `create_task`\*, `list_tasks`, `mcp__<server>__<tool>`\* |
 
@@ -280,7 +288,6 @@ uv run alembic upgrade head
 - Connect real Claude (`LLM_PROVIDER=claude`) and add its evaluation score
 - Tune the agent prompts for smaller models (see the Groq results above)
 - Real email delivery from the outbox
-- Semantic (embedding) search alongside full-text search
 - Charts in the analyst's reports
 - An allowlist for MCP server addresses before hosting it publicly
 - Hosted demo

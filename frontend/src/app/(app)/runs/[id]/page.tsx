@@ -8,7 +8,7 @@ import { useParams } from "next/navigation";
 
 import { ApprovalCard, ToolInput } from "@/components/approval-card";
 import { AGENTS, AgentTag, Badge, Card, ErrorNote, MarkdownText, cx } from "@/components/ui";
-import type { RunDetail, ToolCall } from "@/lib/api";
+import type { RunDetail, SearchResultBlock, ToolCall } from "@/lib/api";
 import { useApi } from "@/lib/session";
 
 const ACTIVE = new Set(["queued", "running"]);
@@ -148,8 +148,46 @@ function TimelineStep({ call, waiting }: { call: ToolCall; waiting: boolean }) {
       {call.decision_comment && (
         <p className="text-xs text-slate-500">Reviewer: “{call.decision_comment}”</p>
       )}
+      {call.output_blocks && <SearchResults blocks={call.output_blocks} />}
       {call.output && <ToolOutput call={call} />}
     </div>
+  );
+}
+
+const FOUND_BY: Record<string, { label: string; style: string }> = {
+  both: { label: "keyword + meaning", style: "completed" },
+  keyword: { label: "keyword", style: "queued" },
+  semantic: { label: "meaning", style: "running" },
+};
+
+/** What document search retrieved, best first, and which retriever found each passage. */
+function SearchResults({ blocks }: { blocks: SearchResultBlock[] }) {
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer text-slate-500">
+        Found {blocks.length} {blocks.length === 1 ? "passage" : "passages"} (hybrid search, reranked)
+      </summary>
+      <ol className="mt-2 space-y-2">
+        {blocks.map((block, index) => {
+          const params = new URLSearchParams(block.source.split("?")[1] ?? "");
+          const foundBy = FOUND_BY[params.get("match") ?? ""];
+          const text = block.content.map((c) => c.text).join(" ");
+          return (
+            <li key={block.source} className="rounded-lg bg-slate-50 px-3 py-2">
+              <p className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-slate-400">{index + 1}.</span>
+                <span className="font-medium text-slate-800">{block.title}</span>
+                {foundBy && <Badge value={foundBy.style} label={`found by ${foundBy.label}`} />}
+                {params.get("relevance") && (
+                  <span className="text-xs text-slate-400">relevance {params.get("relevance")}</span>
+                )}
+              </p>
+              <p className="mt-1 line-clamp-3 text-xs text-slate-600">{text}</p>
+            </li>
+          );
+        })}
+      </ol>
+    </details>
   );
 }
 

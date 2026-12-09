@@ -1,11 +1,15 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import Column, Computed, Index, Text
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlmodel import Field, SQLModel
 
 from app.models.common import created_at_field
+
+# Size of the embeddings stored per chunk (BAAI/bge-small-en-v1.5, see app/services/embeddings.py).
+EMBEDDING_DIMENSIONS = 384
 
 
 class Document(SQLModel, table=True):
@@ -30,6 +34,13 @@ class DocumentChunk(SQLModel, table=True):
     __tablename__ = "document_chunks"  # type: ignore[assignment]
     __table_args__ = (
         Index("ix_document_chunks_search", "search_vector", postgresql_using="gin"),
+        # Approximate nearest-neighbour search by cosine distance (pgvector HNSW).
+        Index(
+            "ix_document_chunks_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
     )
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
@@ -44,4 +55,9 @@ class DocumentChunk(SQLModel, table=True):
         sa_column=Column(
             TSVECTOR, Computed("to_tsvector('english', content)", persisted=True)
         ),
+    )
+    # Meaning of the passage (title + content) for semantic search. None until it's
+    # computed: set on upload, or by the backfill at startup for older chunks.
+    embedding: list[float] | None = Field(
+        default=None, sa_column=Column(Vector(EMBEDDING_DIMENSIONS), nullable=True)
     )

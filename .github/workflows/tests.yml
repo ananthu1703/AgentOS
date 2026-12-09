@@ -42,6 +42,12 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --python 3.12
 
+      # The local search models (embeddings + reranker, ~150 MB) are downloaded once.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/agentos/models
+          key: search-models-bge-small-en-v1.5-ms-marco-MiniLM-L-6-v2
+
       - name: Run tests
         run: uv run pytest -q
         env:

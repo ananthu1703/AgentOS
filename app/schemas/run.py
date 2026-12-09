@@ -51,6 +51,8 @@ class ToolCallRead(BaseModel):
     requires_approval: bool
     status: ToolCallStatus
     output: str | None
+    # Set instead of `output` for tools that return content blocks (document search results).
+    output_blocks: list[dict[str, Any]] | None
     decided_by_id: UUID | None
     decided_at: datetime | None
     decision_comment: str | None
